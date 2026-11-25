@@ -1,0 +1,19 @@
+# Lo que nunca se sube a Vercel al desplegar con "vercel" desde esta carpeta.
+
+# Sistemas anteriores: contienen datos reales de clientes
+/TRIBUTEK_Gestion_Contable
+/TRIBUTEK_Web_Tools
+
+# Credenciales: en Vercel se configuran en Settings → Environment Variables
+.env
+.env.*
+!.env.example
+
+# Se regeneran en el servidor
+/node_modules
+/dist
+
+# Solo para uso local
+/pruebas
+/.claude
+*.bat

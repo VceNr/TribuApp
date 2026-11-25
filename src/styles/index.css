@@ -1,0 +1,30 @@
+@import 'tailwindcss';
+
+/* Identidad visual Somos Tributek */
+@theme {
+  --color-azul: #32508c;
+  --color-azul-oscuro: #263d6b;
+  --color-rosado: #f2d9d0;
+  --color-gris-claro: #f2f2f2;
+  --color-gris: #8c8c8c;
+  --color-tinta: #1f2937;
+
+  --font-sans: 'Segoe UI', system-ui, -apple-system, 'Helvetica Neue', Arial, sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  background-color: var(--color-gris-claro);
+  color: var(--color-tinta);
+  -webkit-font-smoothing: antialiased;
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-azul);
+  outline-offset: 2px;
+}
