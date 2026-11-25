@@ -26,7 +26,7 @@ function EnlaceLateral({ item }: { item: ItemNavegacion }) {
       end={item.ruta === '/'}
       className={({ isActive }) =>
         `flex items-center gap-3 rounded-lg px-3 py-2.5 text-sm transition-colors ${
-          isActive ? 'bg-white/15 font-semibold text-white' : 'text-white/75 hover:bg-white/10 hover:text-white'
+          isActive ? 'bg-white/15 font-semibold text-white' : 'text-white/85 hover:bg-white/10 hover:text-white'
         }`
       }
     >
@@ -60,9 +60,9 @@ export function AppLayout() {
     <div className="flex h-full flex-col md:flex-row">
       {/* Menú lateral (computador) */}
       <aside className="hidden w-64 shrink-0 flex-col bg-azul p-4 md:flex">
-        <div className="mb-6 px-3 pt-2">
-          <p className="text-xl font-semibold tracking-tight text-white">TribuApp</p>
-          <p className="text-xs text-rosado">Somos Tributek</p>
+        <div className="mb-7 px-3 pt-3">
+          <img src="/logo-somos-tributek.png" alt="Somos Tributek" className="h-auto w-full max-w-[188px]" width={600} height={143} />
+          <p className="mt-2.5 text-[11px] font-medium uppercase tracking-[0.2em] text-white/55">TribuApp</p>
         </div>
         <nav className="flex flex-1 flex-col gap-1" aria-label="Módulos">
           {NAVEGACION.map((item) => (
@@ -70,12 +70,12 @@ export function AppLayout() {
           ))}
         </nav>
         {sesion && (
-          <div className="border-t border-white/15 pt-2">
-            {correo && <p className="truncate px-3 pb-1 text-xs text-white/60">{correo}</p>}
+          <div className="border-t border-white/10 pt-2">
+            {correo && <p className="truncate px-3 pb-0.5 text-[11px] text-white/45">{correo}</p>}
             <button
               type="button"
               onClick={cerrarSesion}
-              className="w-full rounded-lg px-3 py-2 text-left text-sm text-white/75 hover:bg-white/10 hover:text-white"
+              className="w-full rounded-lg px-3 py-1.5 text-left text-xs text-white/55 hover:bg-white/10 hover:text-white"
             >
               Cerrar sesión
             </button>
@@ -85,7 +85,10 @@ export function AppLayout() {
 
       {/* Encabezado (celular) */}
       <header className="flex items-center justify-between bg-azul px-4 py-3 md:hidden">
-        <p className="text-lg font-semibold text-white">TribuApp</p>
+        <span className="flex items-center gap-2.5">
+          <img src="/logo-somos-tributek.png" alt="Somos Tributek" className="h-7 w-auto" width={600} height={143} />
+          <span className="text-[10px] font-medium uppercase tracking-[0.2em] text-white/55">TribuApp</span>
+        </span>
         {sesion && (
           <button type="button" onClick={cerrarSesion} className="text-sm text-rosado">
             Salir

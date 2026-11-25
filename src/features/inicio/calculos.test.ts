@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Cargo, Datos, Empresa, Obligacion } from '../../types/datos'
 import { lineasDeEmpresa } from '../obligaciones/calculos'
-import { diasHasta, recordatoriosPendientes, resumenInicio, urgencia, vencimientos } from './calculos'
+import { agendaDeVencimientos, diasHasta, fechaLarga, recordatoriosPendientes, resumenInicio, saludo, totalPorFacturar, urgencia, vencimientos } from './calculos'
 
 // Datos ficticios.
 const HOY = '2026-11-15'
@@ -134,5 +134,30 @@ describe('resumen', () => {
 
   it('suma la deuda acumulada', () => {
     expect(r.deuda).toBe(200000 + 50000 + 80000 + 90000)
+  })
+})
+
+describe('agenda de Inicio', () => {
+  it('saluda según la hora de Chile', () => {
+    // Chile continental en noviembre: UTC−3.
+    expect(saludo(new Date('2026-11-25T12:00:00Z'))).toBe('¡Buen día!')
+    expect(saludo(new Date('2026-11-25T18:00:00Z'))).toBe('¡Buenas tardes!')
+    expect(saludo(new Date('2026-11-26T01:30:00Z'))).toBe('¡Buenas noches!')
+  })
+
+  it('escribe la fecha completa en español', () => {
+    expect(fechaLarga(new Date('2026-11-25T15:00:00Z'))).toBe('Miércoles, 25 de noviembre de 2026')
+  })
+
+  it('separa atrasados, para hoy y próximos', () => {
+    const conHoy = { ...datos, cargos: [...datos.cargos, cargo('6', 'oa', 'RETENCION BOLETAS', 10000, HOY)] }
+    const l = new Map(conHoy.empresas.map((e) => [e.id, lineasDeEmpresa(e.id, conHoy)]))
+    const a = agendaDeVencimientos(vencimientos(conHoy, l, HOY))
+    expect([a.atrasados.length, a.hoy.length, a.proximos.length]).toEqual([1, 1, 1])
+    expect(a.atrasados[0].dias).toBe(-3)
+  })
+
+  it('el total por facturar no suma los servicios sin monto', () => {
+    expect(totalPorFacturar(datos.facturacion_items)).toEqual({ total: 150000, sinMonto: 1 })
   })
 })

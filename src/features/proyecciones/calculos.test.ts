@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Cargo, Datos, Empresa, Obligacion, Pago } from '../../types/datos'
 import { lineasDeEmpresa } from '../obligaciones/calculos'
-import { ingresosDelMes, proyeccionAnual } from './calculos'
+import { desglose, ingresosDelMes, original, proyeccionAnual, valorSegun, type Escenario, type Seleccion } from './calculos'
 
 // Datos ficticios. Mes actual: noviembre 2026.
 const empresa = (id: string, extra: Partial<Empresa> = {}): Empresa => ({
@@ -155,5 +155,103 @@ describe('resumen anual', () => {
     expect(r.total.total).toBe(oct + nov + dic)
     expect(r.total.recibido + r.total.pendiente + r.total.proyectado).toBe(r.total.total)
     expect(r.meses[10].total.total).toBe(nov)
+  })
+})
+
+describe('desglose por cliente', () => {
+  const conServicio: Datos = {
+    ...datos,
+    servicios: [{ id: 's1', empresa_id: 'a', tipo: 'Formalización', fecha: '2026-10-01', estado: 'pendiente', notas: '', valor_total: 60000, checklist: {}, creado_en: '' }],
+    servicio_cuotas: [
+      { id: 'c1', servicio_id: 's1', numero: 1, anio: 2026, mes: 10, monto: 20000, vencimiento: null },
+      { id: 'c2', servicio_id: 's1', numero: 2, anio: 2026, mes: 12, monto: 20000, vencimiento: null },
+      { id: 'c3', servicio_id: 's1', numero: 3, anio: 2027, mes: 1, monto: 20000, vencimiento: null },
+    ],
+  }
+  const r = proyeccionAnual(conServicio, lineas, 2026, NOV)
+  const suma = (s: Seleccion) => desglose(r.meses, s).reduce((t, x) => t + valorSegun(x, s.medida), 0)
+
+  it('cada cifra de la tabla es exactamente la suma de su desglose', () => {
+    for (const m of r.meses) {
+      expect(suma({ concepto: null, mes: m.mes, medida: 'total' })).toBe(m.total.total)
+      expect(suma({ concepto: null, mes: m.mes, medida: 'recibido' })).toBe(m.total.recibido)
+      expect(suma({ concepto: null, mes: m.mes, medida: 'porRecibir' })).toBe(m.total.pendiente + m.total.proyectado)
+      for (const c of r.conceptos) expect(suma({ concepto: c.concepto, mes: m.mes, medida: 'total' })).toBe(m.porConcepto[c.concepto].total)
+    }
+    for (const c of r.conceptos) expect(suma({ concepto: c.concepto, mes: null, medida: 'total' })).toBe(c.total.total)
+    expect(suma({ concepto: null, mes: null, medida: 'total' })).toBe(r.total.total)
+  })
+
+  it('muestra solo las empresas del concepto y mes, con su número de cuota', () => {
+    const d = desglose(r.meses, { concepto: 'FORMALIZACION', mes: 12, medida: 'total' })
+    expect(d.map((x) => [x.nombre, x.total, x.detalle, x.estado])).toEqual([['Empresa a', 20000, 'Cuota 2 de 3', 'pendiente']])
+  })
+
+  it('distingue recibido, abono parcial, pendiente y proyectado', () => {
+    const oct = r.meses[9].registros
+    const estados = Object.fromEntries(oct.map((x) => [`${x.nombre} ${x.concepto}`, x.estado]))
+    expect(estados['Empresa a HONORARIOS']).toBe('recibido')
+    expect(estados['Empresa a FORMALIZACION']).toBe('pendiente')
+    const nov = desglose(r.meses, { concepto: 'HONORARIOS', mes: 11, medida: 'total' })
+    expect(nov.length).toBe(2)
+    expect(nov.every((x) => x.estado === 'proyectado' && x.origen === 'proyectado')).toBe(true)
+    // Pago dirigido de 85.000 sobre honorarios de 100.000: abono parcial.
+    const parcial = { ...datos, pagos: [pago('a', 85000, 'HONORARIOS')], cargos: datos.cargos.map((c) => (c.id === '1' ? { ...c, monto: 100000 } : c)) }
+    const lp = new Map(parcial.empresas.map((e) => [e.id, lineasDeEmpresa(e.id, parcial)]))
+    const reg = proyeccionAnual(parcial, lp, 2026, NOV).meses[9].registros.find((x) => x.id === '1')
+    expect(reg).toMatchObject({ estado: 'parcial', recibido: 85000, pendiente: 15000 })
+  })
+})
+
+describe('simulación', () => {
+  const clientes: Escenario = { id: 'e1', tipo: 'clientes', referencia: '', cantidad: 5, honorario: 30000, desde: { anio: 2027, mes: 1 }, hasta: null }
+  const servicio: Escenario = { id: 'e2', tipo: 'servicio', referencia: 'Campaña', concepto: 'MODIFICACION', cantidad: 2, valor: 100000, cuotas: 3, primera: { anio: 2026, mes: 11 } }
+  const ajuste: Escenario = { id: 'e3', tipo: 'ajuste', referencia: '', porcentaje: 10, desde: { anio: 2026, mes: 12 }, hasta: { anio: 2026, mes: 12 } }
+
+  it('sin escenarios, la proyección oficial no cambia', () => {
+    expect(proyeccionAnual(datos, lineas, 2026, NOV, [])).toEqual(proyeccionAnual(datos, lineas, 2026, NOV))
+  })
+
+  it('5 clientes de $30.000 desde enero 2027 suman $150.000 mensuales desde ese mes', () => {
+    const a2026 = proyeccionAnual(datos, lineas, 2026, NOV, [clientes])
+    const a2027 = proyeccionAnual(datos, lineas, 2027, NOV, [clientes])
+    expect(a2026.total.simulado).toBe(0)
+    expect(a2027.meses.map((m) => m.total.simulado)).toEqual(Array(12).fill(150000))
+    expect(a2027.meses[0].porConcepto.HONORARIOS.simulado).toBe(150000)
+  })
+
+  it('reparte las cuotas de servicios simulados, incluso al año siguiente', () => {
+    const a = proyeccionAnual(datos, lineas, 2026, NOV, [servicio])
+    const b = proyeccionAnual(datos, lineas, 2027, NOV, [servicio])
+    // 100.000 en 3 cuotas: 33.333, 33.333 y 33.334; por 2 servicios.
+    expect([a.meses[10].porConcepto.MODIFICACION.simulado, a.meses[11].porConcepto.MODIFICACION.simulado, b.meses[0].porConcepto.MODIFICACION.simulado]).toEqual([66666, 66666, 66668])
+    expect(b.meses[1].total.simulado).toBe(0)
+    expect(a.total.simulado + b.total.simulado).toBe(200000)
+  })
+
+  it('el ajuste porcentual se aplica sobre los honorarios oficiales del mes y respeta el término', () => {
+    const a = proyeccionAnual(datos, lineas, 2026, NOV, [ajuste])
+    expect(a.meses[11].porConcepto.HONORARIOS.simulado).toBe(24000) // 10% de 240.000
+    expect(a.meses[10].total.simulado).toBe(0)
+  })
+
+  it('lo simulado se separa de recibido, pendiente y proyectado, y el desglose lo identifica', () => {
+    const a = proyeccionAnual(datos, lineas, 2026, NOV, [servicio, ajuste])
+    const oficial = proyeccionAnual(datos, lineas, 2026, NOV)
+    expect(a.total.recibido).toBe(oficial.total.recibido)
+    expect(a.total.pendiente).toBe(oficial.total.pendiente)
+    expect(a.total.proyectado).toBe(oficial.total.proyectado)
+    expect(original(a.total)).toBe(oficial.total.total)
+    const d = desglose(a.meses, { concepto: null, mes: 12, medida: 'total' })
+    expect(d.filter((x) => x.origen === 'simulado').map((x) => x.estado)).toEqual(['simulado', 'simulado'])
+    expect(d.reduce((s, x) => s + x.total, 0)).toBe(a.meses[11].total.total)
+    // "Por recibir" no incluye lo simulado.
+    expect(desglose(a.meses, { concepto: null, mes: 12, medida: 'porRecibir' }).some((x) => x.origen === 'simulado')).toBe(false)
+  })
+
+  it('no modifica los datos oficiales', () => {
+    const copia = JSON.stringify(datos)
+    proyeccionAnual(datos, lineas, 2026, NOV, [clientes, servicio, ajuste])
+    expect(JSON.stringify(datos)).toBe(copia)
   })
 })

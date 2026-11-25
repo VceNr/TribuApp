@@ -113,3 +113,40 @@ export function resumenInicio(datos: Datos, lineasPorEmpresa: Map<string, Linea[
     recordatorios: recordatoriosPendientes(datos, hoy),
   }
 }
+
+// ---------------------------------------------------------------------------
+// Agenda de Inicio
+// ---------------------------------------------------------------------------
+
+const ZONA = 'America/Santiago'
+
+/** "Miércoles, 25 de noviembre de 2026", en hora de Chile. */
+export function fechaLarga(ahora = new Date()): string {
+  const t = new Intl.DateTimeFormat('es-CL', { timeZone: ZONA, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' }).format(ahora)
+  return t.charAt(0).toUpperCase() + t.slice(1)
+}
+
+/** Saludo según la hora de Chile: mañana de 5 a 12, tarde hasta las 20. */
+export function saludo(ahora = new Date()): string {
+  const hora = Number(new Intl.DateTimeFormat('en-GB', { timeZone: ZONA, hour: '2-digit', hourCycle: 'h23' }).format(ahora))
+  if (hora >= 5 && hora < 12) return '¡Buen día!'
+  if (hora >= 12 && hora < 20) return '¡Buenas tardes!'
+  return '¡Buenas noches!'
+}
+
+/** Separa los vencimientos en atrasados, para hoy y próximos (mismo orden por fecha). */
+export function agendaDeVencimientos(lista: Vencimiento[]) {
+  return {
+    atrasados: lista.filter((v) => v.dias < 0),
+    hoy: lista.filter((v) => v.dias === 0),
+    proximos: lista.filter((v) => v.dias > 0),
+  }
+}
+
+/** Total por facturar: los servicios sin monto no suman, solo se cuentan. */
+export function totalPorFacturar(items: { monto: number }[]) {
+  return {
+    total: items.reduce((s, f) => s + (f.monto > 0 ? f.monto : 0), 0),
+    sinMonto: items.filter((f) => !(f.monto > 0)).length,
+  }
+}
