@@ -204,9 +204,9 @@ describe('desglose por cliente', () => {
 })
 
 describe('simulación', () => {
-  const clientes: Escenario = { id: 'e1', tipo: 'clientes', referencia: '', cantidad: 5, honorario: 30000, desde: { anio: 2027, mes: 1 }, hasta: null }
+  const clientes: Escenario = { id: 'e1', tipo: 'clientes', referencia: '', cantidad: 5, desde: { anio: 2027, mes: 1 }, honorarios: [30000, 30000, 30000] }
   const servicio: Escenario = { id: 'e2', tipo: 'servicio', referencia: 'Campaña', concepto: 'MODIFICACION', cantidad: 2, valor: 100000, cuotas: 3, primera: { anio: 2026, mes: 11 } }
-  const ajuste: Escenario = { id: 'e3', tipo: 'ajuste', referencia: '', porcentaje: 10, desde: { anio: 2026, mes: 12 }, hasta: { anio: 2026, mes: 12 } }
+  const ajuste: Escenario = { id: 'e3', tipo: 'ajuste', referencia: '', sentido: 'aumento', monto: 5000, desde: { anio: 2026, mes: 12 } }
 
   it('sin escenarios, la proyección oficial no cambia', () => {
     expect(proyeccionAnual(datos, lineas, 2026, NOV, [])).toEqual(proyeccionAnual(datos, lineas, 2026, NOV))
@@ -229,10 +229,29 @@ describe('simulación', () => {
     expect(a.total.simulado + b.total.simulado).toBe(200000)
   })
 
-  it('el ajuste porcentual se aplica sobre los honorarios oficiales del mes y respeta el término', () => {
-    const a = proyeccionAnual(datos, lineas, 2026, NOV, [ajuste])
-    expect(a.meses[11].porConcepto.HONORARIOS.simulado).toBe(24000) // 10% de 240.000
+  it('clientes nuevos: honorario promocional los dos primeros meses y normal desde el tercero, cruzando el año', () => {
+    const promo: Escenario = { id: 'p', tipo: 'clientes', referencia: '', cantidad: 3, desde: { anio: 2026, mes: 12 }, honorarios: [15000, 15000, 30000] }
+    const a = proyeccionAnual(datos, lineas, 2026, NOV, [promo])
+    const b = proyeccionAnual(datos, lineas, 2027, NOV, [promo])
     expect(a.meses[10].total.simulado).toBe(0)
+    expect([a.meses[11], b.meses[0], b.meses[1], b.meses[2], b.meses[3], b.meses[11]].map((m) => m.total.simulado)).toEqual([
+      45000, 45000, 90000, 90000, 90000, 90000,
+    ])
+  })
+
+  it('el ajuste en pesos se suma a cada cliente con honorarios desde su mes y sin término', () => {
+    const a = proyeccionAnual(datos, lineas, 2026, NOV, [ajuste])
+    const clientesDic = new Set(a.meses[11].registros.filter((r) => r.concepto === 'HONORARIOS' && r.origen !== 'simulado').map((r) => r.nombre)).size
+    expect(a.meses[11].porConcepto.HONORARIOS.simulado).toBe(5000 * clientesDic)
+    expect(a.meses[10].total.simulado).toBe(0)
+    expect(proyeccionAnual(datos, lineas, 2027, NOV, [ajuste]).meses[11].total.simulado).toBe(5000 * clientesDic)
+  })
+
+  it('una rebaja nunca deja un honorario bajo $0', () => {
+    const rebaja: Escenario = { id: 'r', tipo: 'ajuste', referencia: '', sentido: 'rebaja', monto: 10_000_000, desde: { anio: 2026, mes: 12 } }
+    const dic = proyeccionAnual(datos, lineas, 2026, NOV, [rebaja]).meses[11]
+    expect(dic.porConcepto.HONORARIOS.total).toBe(0)
+    expect(dic.porConcepto.HONORARIOS.simulado).toBe(-original(dic.porConcepto.HONORARIOS))
   })
 
   it('lo simulado se separa de recibido, pendiente y proyectado, y el desglose lo identifica', () => {
@@ -244,6 +263,7 @@ describe('simulación', () => {
     expect(original(a.total)).toBe(oficial.total.total)
     const d = desglose(a.meses, { concepto: null, mes: 12, medida: 'total' })
     expect(d.filter((x) => x.origen === 'simulado').map((x) => x.estado)).toEqual(['simulado', 'simulado'])
+    expect(a.meses[11].total.simulado).toBeGreaterThan(66666)
     expect(d.reduce((s, x) => s + x.total, 0)).toBe(a.meses[11].total.total)
     // "Por recibir" no incluye lo simulado.
     expect(desglose(a.meses, { concepto: null, mes: 12, medida: 'porRecibir' }).some((x) => x.origen === 'simulado')).toBe(false)

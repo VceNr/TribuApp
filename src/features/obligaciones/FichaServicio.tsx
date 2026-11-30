@@ -22,7 +22,7 @@ import {
   type Servicio,
 } from '../../types/datos'
 import { estaFacturado } from '../facturacion/calculos'
-import { eliminarServicio, guardarServicio } from './acciones'
+import { eliminarServicio, guardarServicio, impactoEliminarServicio } from './acciones'
 import { MESES, conceptoDeServicio, etiquetaConcepto, hoyChile, periodoChile, type Periodo } from './calculos'
 import {
   avanceServicio,
@@ -30,6 +30,8 @@ import {
   cuotasConPago,
   distribuirCuotas,
   estadoDeServicio,
+  FACTURA_EN_ULTIMA_CUOTA,
+  periodoDeFacturacion,
   tareasDe,
   type CuotaBorrador,
 } from './servicios'
@@ -85,20 +87,43 @@ export function FichaServicio({ datos, empresa, servicio, tipoNuevo = '', ejecut
     const o = { total, cantidad, primera, dia, ...cambio }
     setCuotas(
       o.total > 0 && o.cantidad > 0
-        ? distribuirCuotas({ total: o.total, cantidad: o.cantidad, primera: o.primera, diaVencimiento: o.dia, bloqueadas: cuotas })
-        : cuotas.filter((c) => c.bloqueada),
+        ? distribuirCuotas({
+            total: o.total,
+            cantidad: o.cantidad,
+            primera: o.primera,
+            diaVencimiento: o.dia,
+            bloqueadas: cuotas.filter((c) => c.numero <= o.cantidad),
+          })
+        : [],
     )
   }
   const editarCuota = (numero: number, cambio: Partial<CuotaBorrador>) =>
     setCuotas(cuotas.map((c) => (c.numero === numero ? { ...c, ...cambio } : c)))
 
   const bloqueadas = cuotas.filter((c) => c.bloqueada).length
+  const mesFactura = periodoDeFacturacion({ tipo, fecha: servicio?.fecha ?? hoyChile() }, cuotas)
   const anios = [hoy.anio - 1, hoy.anio, hoy.anio + 1, hoy.anio + 2]
 
   async function guardar() {
     if (!servicio && datos.servicios.some((s) => s.empresa_id === empresa.id && s.tipo === tipo)) {
       if (!confirm(`Esta empresa ya tiene registrado «${tipo}». ¿Registrar otro servicio del mismo tipo?`)) return
     }
+    // Cuotas con pagos que se quitan o cambian de monto o de mes: se pide confirmación.
+    const afectadas = existentes.filter((a) => {
+      if (a.pagado <= 0) return false
+      const n = cuotas.find((c) => c.id === a.id)
+      return !n || Number(n.monto) !== a.monto || n.anio !== a.anio || n.mes !== a.mes
+    })
+    if (
+      afectadas.length &&
+      !confirm(
+        `Vas a modificar ${afectadas.length === 1 ? 'una cuota que tiene' : `${afectadas.length} cuotas que tienen`} pagos registrados ` +
+          `(${afectadas.map((c) => `cuota ${c.numero}: ${formatoCLP(c.pagado)} pagado`).join(', ')}).\n\n` +
+          'Los pagos se conservan y se vuelven a aplicar a los cobros pendientes del cliente, del más antiguo al más nuevo. ' +
+          'Si el nuevo monto es menor que lo pagado, la diferencia cubrirá otros cobros.\n\n¿Guardar los cambios?',
+      )
+    )
+      return
     setGuardando(true)
     let avisos: string[] = []
     const ok = await ejecutar(async () => {
@@ -207,7 +232,7 @@ export function FichaServicio({ datos, empresa, servicio, tipoNuevo = '', ejecut
             Cantidad de cuotas
             <input
               type="number"
-              min={Math.max(1, bloqueadas)}
+              min={1}
               max={36}
               className={`${campo} mt-1`}
               value={cantidad}
@@ -298,31 +323,23 @@ export function FichaServicio({ datos, empresa, servicio, tipoNuevo = '', ejecut
                         {MESES[c.mes - 1]} {c.anio}
                       </td>
                       <td className="px-3 py-1.5 text-right">
-                        {c.bloqueada ? (
-                          <b className="tabular-nums">{formatoCLP(c.monto)}</b>
-                        ) : (
-                          <input
-                            type="number"
-                            min={0}
-                            aria-label={`Monto cuota ${c.numero}`}
-                            className="w-28 rounded border border-black/15 px-2 py-1 text-right text-sm"
-                            value={c.monto}
-                            onChange={(e) => editarCuota(c.numero, { monto: Number(e.target.value) })}
-                          />
-                        )}
+                        <input
+                          type="number"
+                          min={0}
+                          aria-label={`Monto cuota ${c.numero}`}
+                          className="w-28 rounded border border-black/15 px-2 py-1 text-right text-sm"
+                          value={c.monto}
+                          onChange={(e) => editarCuota(c.numero, { monto: Number(e.target.value) })}
+                        />
                       </td>
                       <td className="px-3 py-1.5">
-                        {c.bloqueada ? (
-                          c.vencimiento ? formatoFecha(c.vencimiento) : '—'
-                        ) : (
-                          <input
-                            type="date"
-                            aria-label={`Vencimiento cuota ${c.numero}`}
-                            className="rounded border border-black/15 px-2 py-1 text-xs"
-                            value={c.vencimiento ?? ''}
-                            onChange={(e) => editarCuota(c.numero, { vencimiento: e.target.value || null })}
-                          />
-                        )}
+                        <input
+                          type="date"
+                          aria-label={`Vencimiento cuota ${c.numero}`}
+                          className="rounded border border-black/15 px-2 py-1 text-xs"
+                          value={c.vencimiento ?? ''}
+                          onChange={(e) => editarCuota(c.numero, { vencimiento: e.target.value || null })}
+                        />
                       </td>
                       <td className="px-3 py-1.5 text-right tabular-nums">{formatoCLP(pagado)}</td>
                       <td className="px-3 py-1.5">
@@ -345,7 +362,7 @@ export function FichaServicio({ datos, empresa, servicio, tipoNuevo = '', ejecut
           </div>
         )}
         {bloqueadas > 0 && (
-          <p className="mt-1 text-xs text-gris">Las cuotas con pagos no se pueden cambiar; el saldo se reparte en las demás.</p>
+          <p className="mt-1 text-xs text-gris">Al recalcular, las cuotas con pagos se mantienen y el saldo se reparte en las demás. También puedes editarlas directamente: se pedirá confirmación al guardar.</p>
         )}
         {manuales.length > 0 && (
           <p role="alert" className="mt-2 rounded-lg border border-amber-300 bg-amber-50 p-2 text-xs text-amber-900">
@@ -360,7 +377,11 @@ export function FichaServicio({ datos, empresa, servicio, tipoNuevo = '', ejecut
             ? `Facturación mensual: ${MESES[item.mes - 1]} ${item.anio} · ${formatoCLP(item.monto)} · ${
                 estaFacturado(item) ? `Factura N.º ${item.numero_factura || item.factura_reemplazo}` : item.estado.toLowerCase()
               }`
-            : 'Al guardar se crea un único registro en Facturación mensual → Otros servicios por el valor total.'}
+            : `Al guardar se crea un único registro en Facturación mensual → Otros servicios por el valor total${
+                tipo === FACTURA_EN_ULTIMA_CUOTA && cuotas.length
+                  ? `, en ${MESES[mesFactura.mes - 1]} ${mesFactura.anio} (mes de la última cuota)`
+                  : ''
+              }.`}
         </p>
       </section>
 
@@ -377,7 +398,27 @@ export function FichaServicio({ datos, empresa, servicio, tipoNuevo = '', ejecut
             type="button"
             className={botonPeligro}
             onClick={async () => {
-              if (!confirm('¿Eliminar este servicio, sus cuotas y su registro en Facturación?')) return
+              const i = impactoEliminarServicio(datos, servicio.id)
+              const texto = [
+                `¿Eliminar definitivamente «${tipo}» de ${empresa.razon_social}?`,
+                '',
+                'Se borrarán:',
+                `• ${i.cuotas} cuota${i.cuotas === 1 ? '' : 's'} y su cobro en la obligación mensual`,
+                '• Su registro en Facturación mensual',
+                i.pagado > 0 ? `• Los pagos o abonos registrados para este servicio (${formatoCLP(i.pagado)})` : '',
+                '',
+                i.pagoTodo > 0
+                  ? `${formatoCLP(i.pagoTodo)} de este servicio se pagaron con «Pago todo»: ese dinero se conserva y se aplicará a otros cobros pendientes del cliente.`
+                  : '',
+                'Los demás servicios y obligaciones del cliente no cambian. Esta acción no se puede deshacer.',
+                '',
+                i.factura
+                  ? `⚠ La factura N.º ${i.factura} ya está registrada: eliminar el registro interno NO anula la factura emitida ante el SII.`
+                  : '⚠ Eliminar el registro interno no anula una factura ya emitida ante el SII.',
+              ]
+                .filter((l, n, a) => l || a[n - 1])
+                .join('\n')
+              if (!confirm(texto)) return
               if (await ejecutar(() => eliminarServicio(datos, servicio.id), 'Servicio eliminado')) onCerrar()
             }}
           >

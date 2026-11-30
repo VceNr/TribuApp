@@ -69,27 +69,36 @@ export const CONCEPTOS_SIMULABLES = [
   'COBRANZA',
 ] as const
 
-interface Rango {
-  desde: Periodo
-  /** Último mes incluido; null = sin término. */
-  hasta: Periodo | null
-}
+/** Honorarios promocionales de un cliente nuevo: mes 1, mes 2 y desde el mes 3. */
+export const HONORARIOS_CLIENTE_NUEVO: [number, number, number] = [15000, 15000, 30000]
 
-/** Clientes nuevos con un honorario mensual. */
-export interface EscenarioClientes extends Rango {
+/** Clientes nuevos desde un mes, sin término: mes 1, mes 2 y luego el honorario normal. */
+export interface EscenarioClientes {
   id: string
   tipo: 'clientes'
   referencia: string
   cantidad: number
-  honorario: number
+  desde: Periodo
+  /** Honorario por cliente del mes 1, del mes 2 y del mes 3 en adelante. */
+  honorarios: [number, number, number]
 }
 
-/** Aumento o rebaja porcentual de los honorarios oficiales del mes. */
-export interface EscenarioAjuste extends Rango {
+/** Aumento o rebaja en pesos del honorario de cada cliente, desde un mes y sin término. */
+export interface EscenarioAjuste {
   id: string
   tipo: 'ajuste'
   referencia: string
-  porcentaje: number
+  sentido: 'aumento' | 'rebaja'
+  /** Pesos por cliente y mes. */
+  monto: number
+  desde: Periodo
+}
+
+/** Honorario por cliente que corresponde al mes `p` de un escenario de clientes nuevos. */
+export function honorarioClienteNuevo(e: EscenarioClientes, p: Periodo): number {
+  const n = indicePeriodo(p) - indicePeriodo(e.desde)
+  if (n < 0) return 0
+  return Math.max(0, Math.round(e.honorarios[Math.min(n, 2)]) || 0)
 }
 
 /** Servicios en cuotas (formalización, modificación, etc.). */
@@ -106,8 +115,7 @@ export interface EscenarioServicio {
 
 export type Escenario = EscenarioClientes | EscenarioAjuste | EscenarioServicio
 
-const dentro = (p: Periodo, r: Rango) =>
-  indicePeriodo(p) >= indicePeriodo(r.desde) && (!r.hasta || indicePeriodo(p) <= indicePeriodo(r.hasta))
+const desdeEl = (p: Periodo, desde: Periodo) => indicePeriodo(p) >= indicePeriodo(desde)
 
 /** Monto de cada cuota de un servicio: la diferencia por redondeo queda en la última. */
 export function montoCuota(valor: number, cuotas: number, numero: number): number {
@@ -240,18 +248,36 @@ export function registrosSimulados(escenarios: Escenario[], p: Periodo, oficiale
     detalle,
     estado: 'simulado',
   })
-  const honorariosOficiales = oficiales.filter((r) => r.concepto === 'HONORARIOS').reduce((s, r) => s + r.total, 0)
+  // Honorarios oficiales (registrados o proyectados) de cada cliente en el mes.
+  const porCliente = new Map<string, number>()
+  for (const r of oficiales)
+    if (r.concepto === 'HONORARIOS' && r.total > 0) porCliente.set(`${r.rut}|${r.nombre}`, (porCliente.get(`${r.rut}|${r.nombre}`) ?? 0) + r.total)
 
   for (const e of escenarios) {
     if (e.tipo === 'clientes') {
-      const monto = Math.round(e.cantidad) * Math.round(e.honorario)
-      if (!monto || !dentro(p, e)) continue
-      const n = Math.round(e.cantidad)
-      salida.push(base(e.id, 'HONORARIOS', monto, nombreSimulacion(e), `${n} cliente${n === 1 ? '' : 's'} nuevo${n === 1 ? '' : 's'} × ${Math.round(e.honorario).toLocaleString('es-CL')}`))
+      const n = Math.max(0, Math.round(e.cantidad) || 0)
+      const h = honorarioClienteNuevo(e, p)
+      if (!n || !h) continue
+      const mes = indicePeriodo(p) - indicePeriodo(e.desde) + 1
+      salida.push(
+        base(e.id, 'HONORARIOS', n * h, nombreSimulacion(e), `${n} cliente${n === 1 ? '' : 's'} nuevo${n === 1 ? '' : 's'} × ${h.toLocaleString('es-CL')} · mes ${mes}`),
+      )
     } else if (e.tipo === 'ajuste') {
-      const monto = Math.round((honorariosOficiales * e.porcentaje) / 100)
-      if (!monto || !dentro(p, e)) continue
-      salida.push(base(e.id, 'HONORARIOS', monto, nombreSimulacion(e), `${e.porcentaje > 0 ? 'Aumento' : 'Rebaja'} de ${Math.abs(e.porcentaje)}% sobre honorarios del mes`))
+      const m = Math.max(0, Math.round(e.monto) || 0)
+      if (!m || !desdeEl(p, e.desde) || !porCliente.size) continue
+      // Una rebaja nunca deja el honorario de un cliente bajo $0.
+      const monto = [...porCliente.values()].reduce((s, h) => s + (e.sentido === 'aumento' ? m : -Math.min(m, h)), 0)
+      if (!monto) continue
+      const c = porCliente.size
+      salida.push(
+        base(
+          e.id,
+          'HONORARIOS',
+          monto,
+          nombreSimulacion(e),
+          `${e.sentido === 'aumento' ? 'Aumento' : 'Rebaja'} de ${m.toLocaleString('es-CL')} por cliente · ${c} cliente${c === 1 ? '' : 's'}`,
+        ),
+      )
     } else {
       const cuotas = Math.max(1, Math.round(e.cuotas) || 1)
       const numero = indicePeriodo(p) - indicePeriodo(e.primera) + 1

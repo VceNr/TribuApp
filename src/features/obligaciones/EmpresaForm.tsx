@@ -3,7 +3,7 @@ import { Campo, Modal, botonPrimario, campo } from '../../components/ui'
 import { formatoRut } from '../../lib/formato'
 import { REGIMENES, SITUACIONES_IVA, TASA_PPM_INICIAL, type Empresa, type Regimen, type SituacionIva } from '../../types/datos'
 import type { EmpresaBorrador } from './acciones'
-import { MAQUINAS } from './calculos'
+import { MAQUINAS, hoyChile } from './calculos'
 
 const NUEVA: EmpresaBorrador = {
   rut: '',
@@ -13,7 +13,8 @@ const NUEVA: EmpresaBorrador = {
   honorario_mensual: 0,
   tasa_ppm: TASA_PPM_INICIAL,
   activa: true,
-  fecha_ingreso: null,
+  // Una empresa nueva parte este mes; se puede cambiar en la ficha.
+  fecha_ingreso: `${hoyChile().slice(0, 7)}-01`,
   telefono: '',
   contacto: '',
   correo: '',
@@ -57,6 +58,16 @@ export function EmpresaForm({ empresa, onGuardar, onCerrar }: Props) {
         </div>
         <Campo titulo="RUT">{texto('rut')}</Campo>
         <Campo titulo="Honorario mensual ($)">{texto('honorario_mensual', 'number')}</Campo>
+        <Campo titulo="Inicio de servicios (mes y año)">
+          <input
+            type="month"
+            aria-label="Inicio de servicios"
+            className={campo}
+            value={f.fecha_ingreso?.slice(0, 7) ?? ''}
+            onChange={(e) => setF({ ...f, fecha_ingreso: e.target.value ? `${e.target.value}-01` : null })}
+          />
+          <span className="mt-1 block text-xs text-gris">Los honorarios automáticos se generan desde este mes.</span>
+        </Campo>
         <Campo titulo="Régimen tributario">
           <select className={campo} value={f.regimen} onChange={(e) => setF({ ...f, regimen: e.target.value as Regimen })}>
             {Object.entries(REGIMENES).map(([k, v]) => (

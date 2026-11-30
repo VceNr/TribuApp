@@ -7,6 +7,7 @@ import {
   type EstadoObligacion,
   type EstadoTarea,
 } from '../types/datos'
+import { tipoDeAviso } from '../lib/avisos'
 
 export const boton =
   'rounded-lg border border-black/15 bg-white px-3 py-2 text-sm hover:bg-gris-claro disabled:opacity-50'
@@ -127,5 +128,27 @@ export function Modal({ titulo, subtitulo, onCerrar, ancho = 'max-w-lg', childre
         {children}
       </section>
     </div>
+  )
+}
+
+/** Notificación flotante con el diseño de siempre; se cierra al presionarla. */
+export function Aviso({ texto, onCerrar }: { texto: string; onCerrar: () => void }) {
+  if (!texto) return null
+  const error = tipoDeAviso(texto) === 'error'
+  return (
+    <button
+      type="button"
+      onClick={onCerrar}
+      role={error ? 'alert' : 'status'}
+      aria-label={error ? `${texto}. Presiona para cerrar` : undefined}
+      className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-tinta px-4 py-2 text-sm text-white shadow-lg md:bottom-6"
+    >
+      {texto}
+      {error && (
+        <span className="ml-2 opacity-70" aria-hidden="true">
+          ✕
+        </span>
+      )}
+    </button>
   )
 }

@@ -35,6 +35,19 @@ export function nuevoItem(parcial: Partial<FacturacionItem> & Pick<FacturacionIt
   }
 }
 
+/**
+ * Período al que debe trasladarse un servicio (Otros servicios) según su fecha
+ * real de emisión, o null si no tiene fecha o ya está en ese mes. Las filas de
+ * honorarios mensuales no se trasladan: cada una pertenece a su período.
+ */
+export function periodoDeEmision(f: Pick<FacturacionItem, 'tipo' | 'fecha_factura' | 'anio' | 'mes'>): Periodo | null {
+  if (f.tipo !== 'otro' || !f.fecha_factura || !/^\d{4}-\d{2}-\d{2}$/.test(f.fecha_factura)) return null
+  const anio = Number(f.fecha_factura.slice(0, 4))
+  const mes = Number(f.fecha_factura.slice(5, 7))
+  if (!anio || mes < 1 || mes > 12 || (anio === f.anio && mes === f.mes)) return null
+  return { anio, mes }
+}
+
 export const estaFacturado = (f: FacturacionItem) =>
   !!(f.numero_factura || f.numero_nota_credito || f.factura_reemplazo)
 
@@ -67,7 +80,8 @@ export function filasDelPeriodo(datos: Datos, p: Periodo, actual: Periodo) {
     const alDia = { nombre: e.razon_social, rut: e.rut, monto: honorario(e.id, e.honorario_mensual) }
     if (guardada) {
       mensuales.push(vigente && e.activa && sigueALaEmpresa(guardada) ? { ...guardada, ...alDia } : guardada)
-    } else if (e.activa && (!e.fecha_ingreso || e.fecha_ingreso.slice(0, 7) <= prefijo)) {
+    } else if (e.activa && (!e.fecha_ingreso || e.fecha_ingreso.slice(0, 7) <= prefijo) && !(alDia.monto === 0 && e.honorario_mensual > 0)) {
+      // Un honorario dejado en $0 en la obligación del mes no genera fila de facturación.
       mensuales.push(nuevoItem({ anio: p.anio, mes: p.mes, tipo: 'mensual', empresa_id: e.id, glosa: glosaMensual(p), ...alDia }))
     }
   }

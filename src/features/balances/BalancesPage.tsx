@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react'
-import { Metrica, boton, campo, campoCorto, tarjeta } from '../../components/ui'
+import { Metrica, boton, campo, campoCorto, tarjeta, Aviso } from '../../components/ui'
 import { useDatos, useEjecutar } from '../../datos/useDatos'
 import { formatoRut, limpiarRut } from '../../lib/formato'
 import { REGIMENES, SITUACIONES_IVA, type Empresa } from '../../types/datos'
@@ -200,15 +200,7 @@ export function BalancesPage() {
       {abierta && (
         <FichaBalance key={`${abierta.id}-${anio}`} empresa={abierta} balance={de(abierta)} ejecutar={ejecutar} onCerrar={() => setAbierta(null)} />
       )}
-      {aviso && (
-        <button
-          type="button"
-          onClick={() => setAviso('')}
-          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-tinta px-4 py-2 text-sm text-white shadow-lg md:bottom-6"
-        >
-          {aviso}
-        </button>
-      )}
+      <Aviso texto={aviso} onCerrar={() => setAviso('')} />
     </div>
   )
 }

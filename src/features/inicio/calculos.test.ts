@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Cargo, Datos, Empresa, Obligacion } from '../../types/datos'
 import { lineasDeEmpresa } from '../obligaciones/calculos'
-import { agendaDeVencimientos, diasHasta, fechaLarga, recordatoriosPendientes, resumenInicio, saludo, totalPorFacturar, urgencia, vencimientos } from './calculos'
+import { agendaDeVencimientos, agendaPorTipo, diasDelCalendario, diasHasta, fechaLarga, tareasPorDia, recordatoriosPendientes, resumenInicio, saludo, totalPorFacturar, urgencia, vencimientos } from './calculos'
 
 // Datos ficticios.
 const HOY = '2026-11-15'
@@ -94,6 +94,25 @@ describe('vencimientos', () => {
     ])
   })
 
+  it('solo impuestos y cotizaciones: sin honorarios ni servicios, sin $0, con saldo tras abonos y fecha predeterminada', () => {
+    const d = {
+      ...datos,
+      cargos: [
+        cargo('h', 'oa', 'HONORARIOS', 80000, '2026-11-14'),
+        cargo('f', 'oa', 'FORMALIZACION', 60000, '2026-11-14'),
+        cargo('z', 'oa', 'IMPUESTOS', 0, '2026-11-14'),
+        cargo('i', 'ob', 'IMPUESTOS', 120000, null),
+        cargo('c', 'ob', 'COTIZACIONES', 40000, null),
+      ],
+      pagos: [{ id: 'p', empresa_id: 'b', anio: 2026, mes: 11, fecha: '2026-11-01', monto: 20000, glosa: '', concepto_destino: 'IMPUESTOS', creado_en: '' }],
+    }
+    const l = new Map(d.empresas.map((e) => [e.id, lineasDeEmpresa(e.id, d)]))
+    expect(vencimientos(d, l, HOY).map((x) => [x.concepto, x.fecha, x.monto])).toEqual([
+      ['COTIZACIONES', '2026-11-12', 40000],
+      ['IMPUESTOS', '2026-11-20', 100000],
+    ])
+  })
+
   it('deja fuera lo que vence más allá del horizonte', () => {
     expect(vencimientos(datos, lineas, HOY, 60).map((x) => x.fecha)).toContain('2026-12-20')
   })
@@ -132,6 +151,17 @@ describe('resumen', () => {
     expect(r.porFacturar.map((f) => f.id)).toEqual(['f1', 'f2'])
   })
 
+  it('no adelanta servicios programados para meses futuros, y mantiene los anteriores', () => {
+    const [f1, f2] = datos.facturacion_items
+    const d = {
+      ...datos,
+      facturacion_items: [{ ...f1, id: 'oct', mes: 10 }, { ...f2, id: 'abr27', anio: 2027, mes: 4 }, f1],
+    }
+    expect(resumenInicio(d, lineas, ACTUAL, HOY).porFacturar.map((f) => f.id)).toEqual(['oct', 'f1'])
+    // En abril de 2027 sí aparece.
+    expect(resumenInicio(d, lineas, { anio: 2027, mes: 4 }, '2027-04-10').porFacturar.map((f) => f.id)).toContain('abr27')
+  })
+
   it('suma la deuda acumulada', () => {
     expect(r.deuda).toBe(200000 + 50000 + 80000 + 90000)
   })
@@ -150,14 +180,53 @@ describe('agenda de Inicio', () => {
   })
 
   it('separa atrasados, para hoy y próximos', () => {
-    const conHoy = { ...datos, cargos: [...datos.cargos, cargo('6', 'oa', 'RETENCION BOLETAS', 10000, HOY)] }
+    const conHoy = { ...datos, cargos: [...datos.cargos, cargo('6', 'ob', 'COTIZACIONES', 10000, HOY)] }
     const l = new Map(conHoy.empresas.map((e) => [e.id, lineasDeEmpresa(e.id, conHoy)]))
     const a = agendaDeVencimientos(vencimientos(conHoy, l, HOY))
     expect([a.atrasados.length, a.hoy.length, a.proximos.length]).toEqual([1, 1, 1])
     expect(a.atrasados[0].dias).toBe(-3)
   })
 
+  it('agrupa por tipo: impuestos, cotizaciones, postergaciones y convenios, con total y atrasados', () => {
+    const d = {
+      ...datos,
+      cargos: [
+        ...datos.cargos,
+        cargo('p', 'ob', 'POSTERGACION', 30000, '2026-11-14'),
+        cargo('v', 'ob', 'CONVENIO', 40000, null),
+      ],
+    }
+    const l = new Map(d.empresas.map((e) => [e.id, lineasDeEmpresa(e.id, d)]))
+    const g = agendaPorTipo(vencimientos(d, l, HOY))
+    expect(g.map((x) => [x.concepto, x.lista.length, x.total, x.atrasados])).toEqual([
+      ['IMPUESTOS', 1, 200000, 0],
+      ['COTIZACIONES', 1, 50000, 1],
+      ['POSTERGACION', 1, 30000, 1],
+      ['CONVENIO', 1, 40000, 0],
+    ])
+    // Un convenio sin fecha vence el último día del mes.
+    expect(g[3].lista[0].fecha).toBe('2026-11-30')
+  })
+
   it('el total por facturar no suma los servicios sin monto', () => {
     expect(totalPorFacturar(datos.facturacion_items)).toEqual({ total: 150000, sinMonto: 1 })
+  })
+})
+
+describe('calendario de tareas', () => {
+  it('arma las semanas de lunes a domingo', () => {
+    // Noviembre de 2026 parte un domingo: seis celdas vacías antes del 1.
+    const nov = diasDelCalendario(2026, 11)
+    expect(nov.slice(0, 7)).toEqual([null, null, null, null, null, null, '2026-11-01'])
+    expect(nov.filter(Boolean)).toHaveLength(30)
+    expect(nov.length % 7).toBe(0)
+    // Febrero de 2027 parte un lunes y tiene 28 días.
+    expect(diasDelCalendario(2027, 2)).toHaveLength(28)
+  })
+
+  it('cuenta tareas pendientes y completadas por día', () => {
+    const m = tareasPorDia(datos.recordatorios)
+    expect(m.get('2026-11-10')).toEqual({ pendientes: 1, hechas: 0 })
+    expect(m.get('2026-11-16')).toEqual({ pendientes: 0, hechas: 1 })
   })
 })

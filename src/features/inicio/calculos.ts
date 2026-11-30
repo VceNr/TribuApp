@@ -4,8 +4,10 @@ import { estaFacturado } from '../facturacion/calculos'
 import {
   estadoEfectivo,
   hoyChile,
+  indicePeriodo,
   lineasDeDeuda,
   resumenDelMes,
+  vencimientoSugerido,
   type Linea,
   type Periodo,
 } from '../obligaciones/calculos'
@@ -37,8 +39,26 @@ export interface Vencimiento {
 }
 
 /**
- * Cargos con fecha de vencimiento y saldo pendiente. La fecha es la de cada
- * cargo, editable en la ficha de la empresa, no un día fijo del mes.
+ * Conceptos de la agenda, en el orden en que se muestran: solo obligaciones
+ * tributarias y previsionales de los clientes (impuestos, cotizaciones,
+ * postergaciones y convenios). Los honorarios y servicios propios de Somos
+ * Tributek no aparecen aquí.
+ */
+export const CONCEPTOS_AGENDA = ['IMPUESTOS', 'COTIZACIONES', 'POSTERGACION', 'CONVENIO']
+
+/** Fecha de la agenda: la del cargo; si no tiene, la predeterminada (convenio: último día del mes). */
+function fechaDeAgenda(concepto: string, vencimiento: string | null, p: Periodo): string | null {
+  if (vencimiento) return vencimiento
+  if (concepto !== 'CONVENIO') return vencimientoSugerido(concepto, p)
+  const ultimo = new Date(Date.UTC(p.anio, p.mes, 0)).getUTCDate()
+  return `${p.anio}-${String(p.mes).padStart(2, '0')}-${ultimo}`
+}
+
+/**
+ * Impuestos, cotizaciones, postergaciones y convenios con saldo pendiente, tomados de la obligación
+ * mensual. Muestra solo el saldo (descontados abonos); los montos en $0 o ya
+ * pagados no aparecen. La fecha es la del cargo y, si no tiene, la
+ * predeterminada (impuestos el 20, cotizaciones el 12).
  */
 export function vencimientos(
   datos: Pick<Datos, 'empresas'>,
@@ -51,8 +71,9 @@ export function vencimientos(
   for (const empresa of datos.empresas) {
     if (!empresa.activa) continue
     for (const l of lineasPorEmpresa.get(empresa.id) ?? []) {
-      const fecha = l.cargo.vencimiento
-      if (!fecha || l.saldo <= 0) continue
+      if (!CONCEPTOS_AGENDA.includes(l.cargo.concepto) || l.cargo.monto <= 0 || l.saldo <= 0) continue
+      const fecha = fechaDeAgenda(l.cargo.concepto, l.cargo.vencimiento, l)
+      if (!fecha) continue
       const dias = diasHasta(fecha, hoy)
       if (dias > horizonte) continue
       salida.push({ id: l.cargo.id, empresa, concepto: l.cargo.concepto, monto: l.saldo, fecha, dias, estado: urgencia(dias) })
@@ -94,9 +115,11 @@ export function resumenInicio(datos: Datos, lineasPorEmpresa: Map<string, Linea[
     (e) => !checklistCompleto(datos.balances.find((b) => b.empresa_id === e.id && b.anio_tributario === anioTributario)?.checklist),
   )
 
-  // Servicios adicionales registrados que todavía no tienen monto ni factura.
-  // Servicios adicionales registrados que todavía no tienen factura.
-  const porFacturar = datos.facturacion_items.filter((f) => f.tipo === 'otro' && !estaFacturado(f) && f.estado === 'PENDIENTE')
+  // Servicios adicionales que todavía no tienen factura, programados hasta el mes actual
+  // (los de meses anteriores siguen pendientes en su período; los futuros aún no se muestran).
+  const porFacturar = datos.facturacion_items.filter(
+    (f) => f.tipo === 'otro' && !estaFacturado(f) && f.estado === 'PENDIENTE' && indicePeriodo(f) <= indicePeriodo(actual),
+  )
 
   const deuda = activas.reduce((s, e) => s + lineasDeDeuda(lineasPorEmpresa.get(e.id) ?? [], actual).reduce((t, l) => t + l.saldo, 0), 0)
   const vence = vencimientos(datos, lineasPorEmpresa, hoy)
@@ -141,6 +164,50 @@ export function agendaDeVencimientos(lista: Vencimiento[]) {
     hoy: lista.filter((v) => v.dias === 0),
     proximos: lista.filter((v) => v.dias > 0),
   }
+}
+
+/**
+ * Agenda agrupada por tipo (impuestos, cotizaciones, postergaciones, convenios),
+ * cada grupo ordenado por fecha y con su total. Los tipos sin pendientes quedan
+ * con lista vacía.
+ */
+export function agendaPorTipo(lista: Vencimiento[]) {
+  return CONCEPTOS_AGENDA.map((concepto) => {
+    const items = lista.filter((v) => v.concepto === concepto)
+    return { concepto, lista: items, total: items.reduce((s, v) => s + v.monto, 0), atrasados: items.filter((v) => v.dias < 0).length }
+  })
+}
+
+// ---------------------------------------------------------------------------
+// Calendario de tareas personales
+// ---------------------------------------------------------------------------
+
+const dosDigitos = (n: number) => String(n).padStart(2, '0')
+
+/**
+ * Celdas del calendario de un mes, semanas de lunes a domingo. Los días de
+ * relleno antes del 1 y después del último día quedan en null.
+ */
+export function diasDelCalendario(anio: number, mes: number): (string | null)[] {
+  const primero = new Date(Date.UTC(anio, mes - 1, 1)).getUTCDay() // 0 = domingo
+  const vacios = (primero + 6) % 7
+  const dias = new Date(Date.UTC(anio, mes, 0)).getUTCDate()
+  const celdas: (string | null)[] = Array(vacios).fill(null)
+  for (let d = 1; d <= dias; d++) celdas.push(`${anio}-${dosDigitos(mes)}-${dosDigitos(d)}`)
+  while (celdas.length % 7) celdas.push(null)
+  return celdas
+}
+
+/** Tareas pendientes y completadas por fecha (aaaa-mm-dd). */
+export function tareasPorDia(tareas: Pick<Recordatorio, 'fecha' | 'hecho'>[]) {
+  const porDia = new Map<string, { pendientes: number; hechas: number }>()
+  for (const t of tareas) {
+    const d = porDia.get(t.fecha) ?? { pendientes: 0, hechas: 0 }
+    if (t.hecho) d.hechas++
+    else d.pendientes++
+    porDia.set(t.fecha, d)
+  }
+  return porDia
 }
 
 /** Total por facturar: los servicios sin monto no suman, solo se cuentan. */

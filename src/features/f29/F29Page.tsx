@@ -1,5 +1,6 @@
-import { useEffect, useState } from 'react'
-import { Metrica, boton, botonPrimario, campo, campoCorto, tarjeta } from '../../components/ui'
+import { useAviso } from '../../lib/avisos'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { Metrica, boton, botonPrimario, campo, campoCorto, tarjeta, Aviso } from '../../components/ui'
 import { useDatos } from '../../datos/useDatos'
 import { formatoRut, limpiarRut } from '../../lib/formato'
 import { MESES } from '../obligaciones/calculos'
@@ -9,6 +10,12 @@ import { cargarRcv, proyeccionInicial } from './cargar'
 import { asegurarPermiso, buscarRcv, carpetaDisponible, carpetaRecordada, elegirCarpeta } from './carpeta'
 import { ProyeccionEmpresa } from './ProyeccionEmpresa'
 
+/** Contenedor con scroll de la app (el <main> del diseño). */
+const contenedorScroll = () => document.querySelector('main')
+
+/** Tiempo que la última empresa revisada queda resaltada al volver al panel. */
+const RESALTE_MS = 6000
+
 const th = 'px-3 py-2 text-left text-xs font-medium text-gris'
 const td = 'px-3 py-2.5'
 
@@ -17,10 +24,26 @@ export function F29Page() {
   const { periodo, proyecciones } = useF29()
   const [empresaId, setEmpresaId] = useState<string | null>(null)
   const [busqueda, setBusqueda] = useState('')
-  const [aviso, setAviso] = useState('')
+  const [aviso, setAviso] = useAviso()
   const [carpeta, setCarpeta] = useState<string | null>(null)
   const [estado, setEstado] = useState('')
   const [procesando, setProcesando] = useState(false)
+  // Al volver al panel: posición del listado y última empresa revisada.
+  const scrollPanel = useRef<number | null>(null)
+  const [ultimaId, setUltimaId] = useState<string | null>(null)
+
+  useLayoutEffect(() => {
+    if (empresaId || scrollPanel.current === null) return
+    const main = contenedorScroll()
+    if (main) main.scrollTop = scrollPanel.current
+    scrollPanel.current = null
+  }, [empresaId])
+
+  useEffect(() => {
+    if (!ultimaId) return
+    const t = setTimeout(() => setUltimaId(null), RESALTE_MS)
+    return () => clearTimeout(t)
+  }, [ultimaId])
 
   useEffect(() => {
     if (carpetaDisponible()) carpetaRecordada().then(setCarpeta)
@@ -92,15 +115,7 @@ export function F29Page() {
     }
   }
 
-  const toast = aviso && (
-    <button
-      type="button"
-      onClick={() => setAviso('')}
-      className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-tinta px-4 py-2 text-sm text-white shadow-lg md:bottom-6"
-    >
-      {aviso}
-    </button>
-  )
+  const toast = <Aviso texto={aviso} onCerrar={() => setAviso('')} />
 
   if (empresa)
     return (
@@ -112,7 +127,10 @@ export function F29Page() {
           periodo={periodo}
           proyeccion={proyecciones[empresa.id]}
           avisar={setAviso}
-          onVolver={() => setEmpresaId(null)}
+          onVolver={() => {
+            setUltimaId(empresa.id)
+            setEmpresaId(null)
+          }}
         />
         {toast}
       </>
@@ -213,7 +231,7 @@ export function F29Page() {
             {visibles.map((e) => {
               const res = resultadoDe(e.id)
               return (
-                <tr key={e.id}>
+                <tr key={e.id} className={`transition-colors duration-1000 ${e.id === ultimaId ? 'bg-[#F2D9D0]' : ''}`} aria-current={e.id === ultimaId ? 'true' : undefined}>
                   <td className={`${td} font-semibold`}>{e.razon_social}</td>
                   <td className={`${td} whitespace-nowrap`}>{e.rut ? formatoRut(e.rut) : 'Sin RUT'}</td>
                   <td className={td}>
@@ -232,6 +250,7 @@ export function F29Page() {
                       onClick={async () => {
                         // Dentro del clic el navegador puede pedir el permiso de la carpeta.
                         if (carpetaDisponible() && (await asegurarPermiso())) setCarpeta(await carpetaRecordada())
+                        scrollPanel.current = contenedorScroll()?.scrollTop ?? 0
                         setEmpresaId(e.id)
                       }}
                     >

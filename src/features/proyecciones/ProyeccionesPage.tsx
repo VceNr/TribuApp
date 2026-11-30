@@ -7,6 +7,7 @@ import { original, porRecibir, proyeccionAnual, type Escenario, type Medida, typ
 import { Desglose } from './Desglose'
 import { COLOR_SIMULADO, GraficoAnual, Muestra } from './GraficoAnual'
 import { PanelSimulacion } from './Simulador'
+import { almacenSimulacion, useSimulaciones } from './almacenSimulacion'
 
 const thBase = 'px-2 py-2 text-xs font-medium text-gris'
 const th = `${thBase} text-right`
@@ -50,9 +51,11 @@ export function ProyeccionesPage() {
   const { datos, cargando } = useDatos()
   const actual = useMemo(() => periodoChile(), [])
   const [anio, setAnio] = useState(actual.anio)
-  // Simulación: solo en memoria, se pierde al salir o recargar.
+  // Simulación: guardada aparte de los datos oficiales (ver almacenSimulacion).
+  // «Salir» solo la oculta; los escenarios se conservan para la próxima vez.
   const [simulando, setSimulando] = useState(false)
-  const [escenarios, setEscenarios] = useState<Escenario[]>([])
+  const escenarios = useSimulaciones()
+  const setEscenarios = almacenSimulacion.guardar
   const [seleccion, setSeleccion] = useState<Seleccion | null>(null)
 
   const lineas = useMemo(() => new Map(datos.empresas.map((e) => [e.id, lineasDeEmpresa(e.id, datos)])), [datos])
@@ -63,10 +66,7 @@ export function ProyeccionesPage() {
   const haySimulado = simulando && p.meses.some((m) => m.total.simulado !== 0)
 
   const abrir = (concepto: string | null, mes: number | null, medida: Medida = 'total') => setSeleccion({ concepto, mes, medida })
-  const salir = () => {
-    setEscenarios([])
-    setSimulando(false)
-  }
+  const salir = () => setSimulando(false)
 
   return (
     <div className="mx-auto max-w-7xl">

@@ -1,4 +1,4 @@
-import type { Datos, EstadoServicio, EstadoTarea, Servicio, ServicioCuota } from '../../types/datos'
+import type { Datos, EstadoServicio, EstadoTarea, FacturacionItem, Servicio, ServicioCuota } from '../../types/datos'
 import {
   CHECKLIST_SERVICIO,
   conceptoDeServicio,
@@ -172,6 +172,93 @@ export function cuotasConPago(datos: Datos, servicio: Servicio): CuotaConPago[] 
       const p = pagado.get(c.id) ?? 0
       return { ...c, pagado: p, saldo: Math.max(0, c.monto - p), bloqueada: p > 0 }
     })
+}
+
+// ---------------------------------------------------------------------------
+// Mes de facturación
+// ---------------------------------------------------------------------------
+
+/** Único servicio que se factura en el mes de vencimiento de su última cuota. */
+export const FACTURA_EN_ULTIMA_CUOTA = 'Operación Renta AT 2027'
+
+/**
+ * Período en que se factura un servicio (por su valor total, una sola vez).
+ * Operación Renta AT 2027: mes de vencimiento de la última cuota (o el mes de
+ * esa cuota si no tiene fecha). Los demás servicios: mes de registro, como siempre.
+ */
+export function periodoDeFacturacion(
+  servicio: Pick<Servicio, 'tipo' | 'fecha'>,
+  cuotas: Pick<ServicioCuota, 'numero' | 'anio' | 'mes' | 'vencimiento'>[],
+): Periodo {
+  const registro = { anio: Number(servicio.fecha.slice(0, 4)), mes: Number(servicio.fecha.slice(5, 7)) }
+  if (servicio.tipo !== FACTURA_EN_ULTIMA_CUOTA || !cuotas.length) return registro
+  const ultima = [...cuotas].sort((a, b) => b.numero - a.numero)[0]
+  const v = ultima.vencimiento
+  return v && /^\d{4}-\d{2}/.test(v) ? { anio: Number(v.slice(0, 4)), mes: Number(v.slice(5, 7)) } : { anio: ultima.anio, mes: ultima.mes }
+}
+
+/**
+ * Registros de Facturación de Operación Renta AT 2027 que están en un mes
+ * distinto al de su última cuota y todavía se pueden mover (pendientes y sin
+ * factura). Devuelve las filas ya corregidas; los demás servicios no se tocan.
+ */
+export function correccionesDeFacturacion(datos: Pick<Datos, 'servicios' | 'servicio_cuotas' | 'facturacion_items'>): FacturacionItem[] {
+  const salida: FacturacionItem[] = []
+  for (const s of datos.servicios) {
+    if (s.tipo !== FACTURA_EN_ULTIMA_CUOTA) continue
+    const cuotas = datos.servicio_cuotas.filter((c) => c.servicio_id === s.id)
+    if (!cuotas.length) continue
+    const p = periodoDeFacturacion(s, cuotas)
+    for (const f of datos.facturacion_items.filter((x) => x.servicio_id === s.id)) {
+      // Con fecha real de emisión, esa fecha manda (registro histórico).
+      const movible = f.estado === 'PENDIENTE' && !f.fecha_factura && !(f.numero_factura || f.numero_nota_credito || f.factura_reemplazo)
+      if (movible && (f.anio !== p.anio || f.mes !== p.mes)) salida.push({ ...f, anio: p.anio, mes: p.mes })
+    }
+  }
+  return salida
+}
+
+/**
+ * Parte de cada pago que quedó aplicada a las cuotas de un servicio. Sigue el
+ * mismo reparto que `pagadoPorCuota`: dentro de un mes, los pagos del cargo se
+ * asignan a las cuotas en orden de registro del servicio. Sirve para quitar
+ * solo lo que corresponde a ese servicio al eliminarlo.
+ */
+export function pagosDeServicio(datos: Datos, servicio: Servicio): Map<string, number> {
+  const servicios = new Map(datos.servicios.map((s) => [s.id, s]))
+  const concepto = conceptoDeServicio(servicio.tipo)
+  const lineas = lineasDeEmpresa(servicio.empresa_id, datos)
+  const resultado = new Map<string, number>()
+  const periodos = new Set(datos.servicio_cuotas.filter((c) => c.servicio_id === servicio.id).map((c) => `${c.anio}|${c.mes}`))
+  for (const clave of periodos) {
+    const [anio, mes] = clave.split('|').map(Number)
+    // Cuotas del mismo concepto y mes (de cualquier servicio de la empresa), en el orden del reparto.
+    const cuotas = datos.servicio_cuotas
+      .filter((c) => {
+        const s = servicios.get(c.servicio_id)
+        return s && s.empresa_id === servicio.empresa_id && conceptoDeServicio(s.tipo) === concepto && c.anio === anio && c.mes === mes
+      })
+      .sort((a, b) => {
+        const sa = servicios.get(a.servicio_id)!
+        const sb = servicios.get(b.servicio_id)!
+        return sa.creado_en.localeCompare(sb.creado_en) || sa.id.localeCompare(sb.id) || a.numero - b.numero
+      })
+    const aportes = lineas
+      .filter((l) => l.cargo.concepto === concepto && l.anio === anio && l.mes === mes)
+      .flatMap((l) => (l.aportes ?? []).map((a) => ({ ...a })))
+    let i = 0
+    for (const c of cuotas) {
+      let falta = c.monto
+      while (falta > 0 && i < aportes.length) {
+        const tomado = Math.min(falta, aportes[i].monto)
+        if (c.servicio_id === servicio.id) resultado.set(aportes[i].pagoId, (resultado.get(aportes[i].pagoId) ?? 0) + tomado)
+        aportes[i].monto -= tomado
+        falta -= tomado
+        if (aportes[i].monto <= 0) i++
+      }
+    }
+  }
+  return resultado
 }
 
 /**

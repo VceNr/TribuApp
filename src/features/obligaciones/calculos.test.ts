@@ -167,3 +167,21 @@ describe('mensajes', () => {
     expect(etiquetaConcepto('ASESORIA')).toBe('Asesoria')
   })
 })
+
+describe('vencimientos predeterminados', () => {
+  it('impuestos el 20, cotizaciones el 12 y servicios propios el 30 o el último día del mes', async () => {
+    const { vencimientoSugerido } = await import('./calculos')
+    const nov = { anio: 2026, mes: 11 }
+    expect(['IMPUESTOS', 'COTIZACIONES', 'HONORARIOS', 'FORMALIZACION', 'DECLARACION DE RENTA', 'OTRO'].map((c) => vencimientoSugerido(c, nov))).toEqual([
+      '2026-11-20',
+      '2026-11-12',
+      '2026-11-30',
+      '2026-11-30',
+      '2026-11-30',
+      '2026-11-30',
+    ])
+    expect(vencimientoSugerido('HONORARIOS', { anio: 2027, mes: 2 })).toBe('2027-02-28')
+    expect(vencimientoSugerido('HONORARIOS', { anio: 2028, mes: 2 })).toBe('2028-02-29')
+    expect(vencimientoSugerido('CONVENIO', nov)).toBeNull()
+  })
+})

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { Datos, Empresa } from '../../types/datos'
-import { buscarFacturas, filasDelPeriodo, glosaMensual, nuevoItem, totalValido } from './calculos'
+import { buscarFacturas, filasDelPeriodo, glosaMensual, nuevoItem, periodoDeEmision, totalValido } from './calculos'
 
 // Datos ficticios.
 const empresa = (id: string, razon_social: string, extra: Partial<Empresa> = {}): Empresa => ({
@@ -62,6 +62,24 @@ describe('filas del período', () => {
       cargos: [{ id: 'c', obligacion_id: 'o', concepto: 'HONORARIOS', monto: 95000, orden: 0, vencimiento: null, nota: '', detalle: '', monto_servicios: 0 }],
     })
     expect(filasDelPeriodo(d, NOV, NOV).mensuales[0].monto).toBe(95000)
+  })
+
+  it('con la fecha real de emisión, un servicio pasa al mes de esa fecha (cualquier año)', () => {
+    const otro = { tipo: 'otro' as const, anio: 2026, mes: 11 }
+    expect(periodoDeEmision({ ...otro, fecha_factura: '2026-08-15' })).toEqual({ anio: 2026, mes: 8 })
+    expect(periodoDeEmision({ ...otro, fecha_factura: '2025-12-03' })).toEqual({ anio: 2025, mes: 12 })
+    // Ya está en su mes, sin fecha, o es una fila de honorarios mensuales: no se mueve.
+    expect(periodoDeEmision({ ...otro, fecha_factura: '2026-11-02' })).toBeNull()
+    expect(periodoDeEmision({ ...otro, fecha_factura: null })).toBeNull()
+    expect(periodoDeEmision({ ...otro, tipo: 'mensual', fecha_factura: '2026-08-15' })).toBeNull()
+  })
+
+  it('un honorario dejado en $0 en la obligación no genera fila de facturación', () => {
+    const d = base({
+      obligaciones: [{ id: 'o', empresa_id: 'a', anio: 2026, mes: 11, estado: 'enviado', f29_estado: 'pendiente', f29_fecha: null, f29_notas: '' }],
+      cargos: [{ id: 'c', obligacion_id: 'o', concepto: 'HONORARIOS', monto: 0, orden: 0, vencimiento: null, nota: '', detalle: '', monto_servicios: 0 }],
+    })
+    expect(filasDelPeriodo(d, NOV, NOV).mensuales.map((f) => f.empresa_id)).toEqual(['b'])
   })
 
   it('no muestra empresas archivadas ni las que ingresaron después del período', () => {

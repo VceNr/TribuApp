@@ -1,3 +1,4 @@
+import { useAviso } from '../../lib/avisos'
 import { useMemo, useState } from 'react'
 import { Modal, boton } from '../../components/ui'
 import { formatoCLP, formatoRut } from '../../lib/formato'
@@ -21,7 +22,7 @@ const COLOR = { parcial: 'bg-amber-100', pagado: 'bg-emerald-100', pendiente: 'b
 export function ReporteAnual({ empresa, lineas, anioInicial, actual, orden, onCambiar, onCerrar }: Props) {
   const [anio, setAnio] = useState(anioInicial)
   const [ganancias, setGanancias] = useState(false)
-  const [aviso, setAviso] = useState('')
+  const [aviso, setAviso] = useAviso()
   const r = useMemo(() => reporteAnual(lineas, anio), [lineas, anio])
   const meses = MESES.map((nombre, indice) => ({ nombre, indice })).filter(
     (m) => r.primerMes >= 0 && m.indice >= r.primerMes,

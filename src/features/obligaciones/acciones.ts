@@ -20,13 +20,16 @@ import {
   MESES,
   PAGO_TODO,
   TIPOS_SERVICIO,
+  antesDelInicio,
   conceptoDeServicio,
+  honorariosAntesDelInicio,
   hoyChile,
   indicePeriodo,
+  inicioServicios,
   nuevaObligacion,
   type Periodo,
 } from './calculos'
-import { cuotasConPago, estadoDeServicio, type CuotaBorrador } from './servicios'
+import { FACTURA_EN_ULTIMA_CUOTA, estadoDeServicio, pagosDeServicio, periodoDeFacturacion, type CuotaBorrador } from './servicios'
 
 /** Escrituras de Obligaciones. Validan y luego guardan a través del repositorio. */
 
@@ -36,7 +39,13 @@ const entero = (n: unknown) => Math.max(0, Math.round(Number(n) || 0))
 
 export type EmpresaBorrador = Omit<Empresa, 'id' | 'creado_en'> & { id?: string }
 
-export async function guardarEmpresa(datos: Datos, b: EmpresaBorrador) {
+/**
+ * Guarda la empresa. Con `quitarHonorariosAnteriores`, elimina los cargos de
+ * honorarios de meses anteriores a su inicio de servicios. Los pagos y abonos
+ * se conservan y vuelven a aplicarse a los cobros vigentes; los demás
+ * conceptos (impuestos, cotizaciones, etc.) de esos meses no se tocan.
+ */
+export async function guardarEmpresa(datos: Datos, b: EmpresaBorrador, opciones: { quitarHonorariosAnteriores?: boolean } = {}) {
   const razon_social = b.razon_social.trim()
   if (!razon_social) throw new Error('La razón social es obligatoria.')
   const rutLimpio = limpiarRut(b.rut)
@@ -60,8 +69,13 @@ export async function guardarEmpresa(datos: Datos, b: EmpresaBorrador) {
     telefono: b.telefono.replace(/\D/g, ''),
     honorario_mensual: entero(b.honorario_mensual),
     tasa_ppm: Math.max(0, Number(b.tasa_ppm) || 0),
+    // Se guarda el primer día del mes de inicio de servicios.
+    fecha_ingreso: /^\d{4}-\d{2}/.test(b.fecha_ingreso ?? '') ? `${b.fecha_ingreso!.slice(0, 7)}-01` : null,
   }
   await repo.guardar('empresas', [empresa])
+  const inicio = inicioServicios(empresa)
+  if (opciones.quitarHonorariosAnteriores && inicio)
+    await repo.eliminar('cargos', honorariosAntesDelInicio(datos, empresa.id, inicio).map((c) => c.id))
   return empresa
 }
 
@@ -99,11 +113,15 @@ export async function guardarMes(
   obligaciones.push(ob)
 
   const existentes = datos.cargos.filter((c) => c.obligacion_id === ob.id)
+  const empresa = datos.empresas.find((e) => e.id === p.empresaId)
+  // Un honorario dejado en $0 se guarda, para que el honorario predeterminado no vuelva a proponerse.
+  const guardaCero = (concepto: string) =>
+    concepto === 'HONORARIOS' && !!empresa && empresa.honorario_mensual > 0 && !antesDelInicio(empresa, p.periodo)
   const cargos: Cargo[] = []
   p.conceptos.forEach((c, orden) => {
     const monto = entero(c.monto)
     const previo = existentes.find((x) => x.concepto === c.concepto)
-    if (!previo && monto === 0) return
+    if (!previo && monto === 0 && !guardaCero(c.concepto)) return
     cargos.push({
       id: previo?.id ?? id(),
       obligacion_id: ob.id,
@@ -316,13 +334,8 @@ export async function guardarServicio(datos: Datos, b: ServicioBorrador): Promis
   if (cuotas.length && suma !== total)
     throw new Error(`Las cuotas suman ${pesos(suma)} y el valor total es ${pesos(total)}. Ajusta los montos.`)
 
-  // Las cuotas con pagos no se cambian.
-  if (anterior)
-    for (const a of cuotasConPago(datos, anterior).filter((c) => c.bloqueada)) {
-      const n = cuotas.find((c) => c.id === a.id)
-      if (!n || n.monto !== a.monto || n.anio !== a.anio || n.mes !== a.mes)
-        throw new Error(`La cuota ${a.numero} ya tiene pagos y no se puede cambiar.`)
-    }
+  // Las cuotas con pagos también se pueden cambiar: la ficha pide confirmación antes
+  // (ver `cuotasPagadasAfectadas`) y los pagos se vuelven a aplicar a los cobros vigentes.
 
   const servicio: Servicio = {
     id: anterior?.id ?? id(),
@@ -362,10 +375,11 @@ export async function guardarServicio(datos: Datos, b: ServicioBorrador): Promis
   )
 
   // Facturación: un solo registro por el valor total, nunca dividido en cuotas.
+  // Operación Renta AT 2027 se factura en el mes de su última cuota; los demás, en el mes de registro.
   const avisos: string[] = []
   const item = datos.facturacion_items.find((f) => f.servicio_id === servicio.id)
+  const { anio, mes } = periodoDeFacturacion(servicio, finales)
   if (!item) {
-    const [anio, mes] = servicio.fecha.split('-').map(Number)
     await repo.guardar('facturacion_items', [
       nuevoItem({
         id: id(),
@@ -381,30 +395,84 @@ export async function guardarServicio(datos: Datos, b: ServicioBorrador): Promis
         creado_en: ahora(),
       }),
     ])
-  } else if (item.monto !== total) {
-    if (estaFacturado(item) || item.estado !== 'PENDIENTE')
-      avisos.push(`La factura de este servicio ya está registrada por ${pesos(item.monto)} y no se cambió. Revísala en Facturación mensual.`)
-    else if (item.monto_editado && item.monto > 0)
-      avisos.push(`En Facturación mensual este servicio tiene ${pesos(item.monto)} ingresado a mano y no se cambió.`)
-    else await repo.guardar('facturacion_items', [{ ...item, monto: total, monto_editado: false }])
+  } else {
+    const registrado = estaFacturado(item) || item.estado !== 'PENDIENTE'
+    let nuevo = item
+    if (item.monto !== total) {
+      if (registrado)
+        avisos.push(`La factura de este servicio ya está registrada por ${pesos(item.monto)} y no se cambió. Revísala en Facturación mensual.`)
+      else if (item.monto_editado && item.monto > 0)
+        avisos.push(`En Facturación mensual este servicio tiene ${pesos(item.monto)} ingresado a mano y no se cambió.`)
+      else nuevo = { ...nuevo, monto: total, monto_editado: false }
+    }
+    // Si cambió la fecha de la última cuota, el mes de facturación la sigue (solo si aún no se factura).
+    if (tipo === FACTURA_EN_ULTIMA_CUOTA && (item.anio !== anio || item.mes !== mes)) {
+      if (registrado) avisos.push(`La factura de este servicio ya está registrada en ${MESES[item.mes - 1]} ${item.anio} y no se movió.`)
+      else nuevo = { ...nuevo, anio, mes }
+    }
+    if (nuevo !== item) await repo.guardar('facturacion_items', [nuevo])
   }
   return avisos
 }
 
 /**
- * Elimina un servicio, sus cuotas y su registro en Facturación, y descuenta sus
- * cuotas de la obligación mensual. No se permite si ya está facturado o pagado.
+ * Pagos que se quitan junto con un servicio: solo los dirigidos a su concepto
+ * (p. ej. «Declaración de renta»), en la parte aplicada a sus cuotas. Los pagos
+ * «Pago todo» son dinero recibido del cliente para cualquier cobro: se conservan
+ * completos y se aplican a los demás cobros pendientes.
+ */
+function pagosQueSeQuitan(datos: Datos, s: Servicio) {
+  const concepto = conceptoDeServicio(s.tipo)
+  const borrar: string[] = []
+  const rebajar: Pago[] = []
+  let total = 0
+  let pagoTodo = 0
+  for (const [pagoId, monto] of pagosDeServicio(datos, s)) {
+    const pago = datos.pagos.find((p) => p.id === pagoId)
+    if (!pago) continue
+    if (pago.concepto_destino !== concepto) {
+      pagoTodo += monto
+      continue
+    }
+    total += monto
+    if (pago.monto - monto <= 0) borrar.push(pagoId)
+    else rebajar.push({ ...pago, monto: pago.monto - monto })
+  }
+  return { borrar, rebajar, total, pagoTodo }
+}
+
+/** Lo que se borra junto con un servicio; sirve para la ventana de confirmación. */
+export function impactoEliminarServicio(datos: Datos, servicioId: string) {
+  const s = datos.servicios.find((x) => x.id === servicioId)
+  const item = datos.facturacion_items.find((f) => f.servicio_id === servicioId)
+  const pagos = s ? pagosQueSeQuitan(datos, s) : { total: 0, pagoTodo: 0 }
+  return {
+    cuotas: datos.servicio_cuotas.filter((c) => c.servicio_id === servicioId).length,
+    /** Pagos dirigidos al servicio que se borran o rebajan. */
+    pagado: pagos.total,
+    /** Parte cubierta con «Pago todo»: se conserva y pasa a otros cobros. */
+    pagoTodo: pagos.pagoTodo,
+    factura: item && estaFacturado(item) ? item.numero_factura || item.factura_reemplazo || item.numero_nota_credito : '',
+  }
+}
+
+/**
+ * Elimina un servicio con todo lo suyo: cuotas, su registro en Facturación y la
+ * parte de los pagos dirigidos a su concepto que se aplicó a sus cuotas (un pago
+ * que solo cubría este servicio se borra; uno compartido se rebaja). Descuenta
+ * sus cuotas de la obligación mensual. Los demás servicios, cobros y pagos del
+ * cliente no cambian. No anula una factura ya emitida ante el SII.
  */
 export async function eliminarServicio(datos: Datos, servicioId: string) {
   const s = datos.servicios.find((x) => x.id === servicioId)
   if (!s) return
-  const item = datos.facturacion_items.find((f) => f.servicio_id === servicioId)
-  if (item && (estaFacturado(item) || item.estado !== 'PENDIENTE'))
-    throw new Error('Este servicio ya tiene factura registrada y debe conservarse.')
-  const cuotas = cuotasConPago(datos, s)
-  if (cuotas.some((c) => c.pagado > 0)) throw new Error('Este servicio tiene cuotas con pagos y debe conservarse.')
+  const items = datos.facturacion_items.filter((f) => f.servicio_id === servicioId)
+  const cuotas = datos.servicio_cuotas.filter((c) => c.servicio_id === servicioId)
+  const { borrar: pagosBorrados, rebajar: pagosRebajados } = pagosQueSeQuitan(datos, s)
 
-  if (item) await repo.eliminar('facturacion_items', [item.id])
+  await repo.eliminar('pagos', pagosBorrados)
+  await repo.guardar('pagos', pagosRebajados)
+  await repo.eliminar('facturacion_items', items.map((f) => f.id))
   await repo.eliminar('servicio_cuotas', cuotas.map((c) => c.id))
   await repo.eliminar('servicios', [servicioId])
   await sincronizarCargos(

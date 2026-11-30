@@ -1,9 +1,11 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useState } from 'react'
-import { nuevoItem } from '../features/facturacion/calculos'
+import { useCallback } from 'react'
+import { nuevoItem, periodoDeEmision } from '../features/facturacion/calculos'
+import { correccionesDeFacturacion } from '../features/obligaciones/servicios'
 import { supabaseConfigurado } from '../lib/supabase'
 import { TABLAS, TASA_PPM_INICIAL, type Datos } from '../types/datos'
 import { repo } from './repositorio'
+import { useAviso } from '../lib/avisos'
 import { datosFicticios } from './semilla'
 
 const SEMBRADO = 'tribuapp:v1:sembrado'
@@ -40,6 +42,19 @@ async function cargarTodo(): Promise<Datos> {
     checklist: s.checklist ?? {},
     creado_en: s.creado_en ?? s.fecha,
   }))
+  // Operación Renta AT 2027 registrada antes de esta regla: su fila de Facturación pasa
+  // al mes de la última cuota (solo filas pendientes y sin factura). Se guarda una vez.
+  // Servicios con fecha real de emisión en otro mes: pasan al período de esa fecha.
+  const porEmision = datos.facturacion_items.flatMap((f) => {
+    const p = periodoDeEmision(f)
+    return p ? [{ ...f, ...p }] : []
+  })
+  const corregidas = [...porEmision, ...correccionesDeFacturacion(datos)]
+  if (corregidas.length) {
+    await repo.guardar('facturacion_items', corregidas)
+    const porId = new Map(corregidas.map((f) => [f.id, f]))
+    datos.facturacion_items = datos.facturacion_items.map((f) => porId.get(f.id) ?? f)
+  }
   return datos
 }
 
@@ -73,7 +88,7 @@ export type Ejecutar = (accion: () => Promise<unknown>, mensajeOk?: string) => P
 /** Ejecuta una acción de escritura, recarga los datos y deja un aviso para mostrar. */
 export function useEjecutar() {
   const cliente = useQueryClient()
-  const [aviso, setAviso] = useState('')
+  const [aviso, setAviso] = useAviso()
   const ejecutar = useCallback<Ejecutar>(
     async (accion, mensajeOk = 'Guardado correctamente') => {
       try {

@@ -1,6 +1,6 @@
 import { useMemo, useState } from 'react'
 import { useAuth } from '../../app/AuthProvider'
-import { InsigniaEstado, Metrica, boton, botonPrimario, campo, campoCorto, tarjeta } from '../../components/ui'
+import { InsigniaEstado, Metrica, boton, botonPrimario, campo, campoCorto, tarjeta, Aviso } from '../../components/ui'
 import { restablecerDatosDePrueba, useDatos, useEjecutar } from '../../datos/useDatos'
 import { formatoCLP, formatoRut, limpiarRut } from '../../lib/formato'
 import { ESTADOS_OBLIGACION, REGIMENES, SITUACIONES_IVA, type Empresa } from '../../types/datos'
@@ -11,6 +11,8 @@ import {
   MESES,
   estadoEfectivo,
   etiquetaConcepto,
+  honorariosAntesDelInicio,
+  inicioServicios,
   lineasDeDeuda,
   lineasDeEmpresa,
   periodoChile,
@@ -398,19 +400,27 @@ export function ObligacionesPage() {
       {formulario && (
         <EmpresaForm
           empresa={formulario === 'nueva' ? null : formulario}
-          onGuardar={(b) => ejecutar(() => guardarEmpresa(datos, b))}
+          onGuardar={(b) => {
+            // Honorarios ya registrados antes del inicio de servicios: se ofrece quitarlos.
+            const inicio = b.id ? inicioServicios(b) : null
+            const anteriores = inicio && b.id ? honorariosAntesDelInicio(datos, b.id, inicio).filter((c) => c.monto > 0) : []
+            const n = anteriores.length
+            const quitar =
+              n > 0 &&
+              confirm(
+                `Inicio de servicios: ${MESES[inicio!.mes - 1]} ${inicio!.anio}.\n\n` +
+                  `Hay ${n} honorario${n === 1 ? '' : 's'} registrado${n === 1 ? '' : 's'} antes de esa fecha ` +
+                  `(${anteriores.map((c) => `${MESES[c.mes - 1].slice(0, 3)} ${c.anio}`).join(', ')}; total ${formatoCLP(anteriores.reduce((s, c) => s + c.monto, 0))}).\n\n` +
+                  '¿Quitarlos de los cobros?\n\n' +
+                  'Aceptar = quitar esos honorarios. Los pagos y abonos se conservan y los demás conceptos de esos meses no cambian.\n' +
+                  'Cancelar = guardar la fecha y mantenerlos.',
+              )
+            return ejecutar(() => guardarEmpresa(datos, b, { quitarHonorariosAnteriores: quitar }))
+          }}
           onCerrar={() => setFormulario(null)}
         />
       )}
-      {aviso && (
-        <button
-          type="button"
-          onClick={() => setAviso('')}
-          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-tinta px-4 py-2 text-sm text-white shadow-lg md:bottom-6"
-        >
-          {aviso}
-        </button>
-      )}
+      <Aviso texto={aviso} onCerrar={() => setAviso('')} />
     </div>
   )
 }

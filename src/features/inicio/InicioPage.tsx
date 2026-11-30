@@ -1,18 +1,20 @@
 import { useMemo, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
-import { tarjeta } from '../../components/ui'
-import { useDatos } from '../../datos/useDatos'
+import { tarjeta, Aviso } from '../../components/ui'
+import { useDatos, useEjecutar } from '../../datos/useDatos'
 import { formatoCLP, formatoFecha } from '../../lib/formato'
-import { MESES, etiquetaConcepto, lineasDeEmpresa, periodoChile } from '../obligaciones/calculos'
-import { agendaDeVencimientos, fechaLarga, saludo, totalPorFacturar, resumenInicio, type Vencimiento } from './calculos'
+import { MESES, hoyChile, lineasDeEmpresa, periodoChile } from '../obligaciones/calculos'
+import { CalendarioTareas } from './CalendarioTareas'
+import { agendaPorTipo, fechaLarga, saludo, totalPorFacturar, resumenInicio, type Vencimiento } from './calculos'
 
 const VISIBLES = 6
 
-const GRUPOS = {
-  atrasados: { titulo: 'Atrasados', fondo: 'bg-[#FBEDE8]', punto: 'bg-[#C9744F]', vacio: 'Sin vencimientos atrasados.' },
-  hoy: { titulo: 'Para hoy', fondo: 'bg-[#FDF6DC]', punto: 'bg-amber-500', vacio: 'Nada vence hoy.' },
-  proximos: { titulo: 'Próximos', fondo: 'bg-[#EEF1F7]', punto: 'bg-azul', vacio: 'Sin vencimientos en los próximos 30 días.' },
-} as const
+const TIPOS: Record<string, { titulo: string; fondo: string; punto: string; vacio: string }> = {
+  IMPUESTOS: { titulo: 'Impuestos', fondo: 'bg-[#EEF1F7]', punto: 'bg-azul', vacio: 'Sin impuestos pendientes.' },
+  COTIZACIONES: { titulo: 'Cotizaciones', fondo: 'bg-[#EEF1F7]', punto: 'bg-[#6F8BC2]', vacio: 'Sin cotizaciones pendientes.' },
+  POSTERGACION: { titulo: 'Postergaciones', fondo: 'bg-[#FBF1EC]', punto: 'bg-[#D9A38C]', vacio: 'Sin postergaciones pendientes.' },
+  CONVENIO: { titulo: 'Convenios', fondo: 'bg-gris-claro', punto: 'bg-gris', vacio: 'Sin cuotas de convenio pendientes.' },
+}
 
 function textoDias(v: Vencimiento) {
   if (v.dias < 0) return `${-v.dias} día${v.dias === -1 ? '' : 's'} de atraso`
@@ -20,16 +22,25 @@ function textoDias(v: Vencimiento) {
   return v.dias === 1 ? 'Falta 1 día' : `Faltan ${v.dias} días`
 }
 
-function GrupoAgenda({ clave, lista }: { clave: keyof typeof GRUPOS; lista: Vencimiento[] }) {
+const estiloDias = (v: Vencimiento) =>
+  v.dias < 0 ? 'bg-[#FBEDE8] font-medium text-[#9a4f2e]' : v.dias === 0 ? 'bg-[#FDF6DC] font-medium text-amber-800' : 'text-tinta/60'
+
+function GrupoAgenda({ concepto, lista, total, atrasados }: { concepto: string; lista: Vencimiento[]; total: number; atrasados: number }) {
   const [todos, setTodos] = useState(false)
-  const g = GRUPOS[clave]
+  const g = TIPOS[concepto]
   const visibles = todos ? lista : lista.slice(0, VISIBLES)
   return (
-    <section className={`rounded-xl ${g.fondo} p-3`}>
-      <h3 className="flex items-center gap-2 px-1 text-xs font-semibold uppercase tracking-wider text-tinta/80">
+    <section className={`rounded-xl ${g.fondo} p-3`} aria-label={g.titulo}>
+      <h3 className="flex flex-wrap items-center gap-2 px-1 text-xs font-semibold uppercase tracking-wider text-tinta/80">
         <i className={`size-2 rounded-full ${g.punto}`} aria-hidden="true" />
         {g.titulo}
         <span className="rounded-full bg-white/80 px-2 py-0.5 text-[11px] font-semibold normal-case tracking-normal text-tinta/70">{lista.length}</span>
+        {atrasados > 0 && (
+          <span className="rounded-full bg-[#FBEDE8] px-2 py-0.5 text-[11px] font-semibold normal-case tracking-normal text-[#9a4f2e]">
+            {atrasados} atrasado{atrasados === 1 ? '' : 's'}
+          </span>
+        )}
+        {lista.length > 0 && <b className="ml-auto text-sm normal-case tracking-normal tabular-nums text-tinta">{formatoCLP(total)}</b>}
       </h3>
       {lista.length === 0 ? (
         <p className="px-1 pt-2 text-sm text-tinta/50">{g.vacio}</p>
@@ -39,11 +50,10 @@ function GrupoAgenda({ clave, lista }: { clave: keyof typeof GRUPOS; lista: Venc
             <li key={v.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-white/85 px-3 py-2 text-sm">
               <span className="min-w-0 basis-full sm:basis-0 sm:flex-1">
                 <b className="block truncate font-medium">{v.empresa.razon_social}</b>
-                <span className="text-xs text-gris">
-                  {etiquetaConcepto(v.concepto)} · {formatoFecha(v.fecha)}
-                </span>
+                <span className="text-xs text-gris">Vence el {formatoFecha(v.fecha)}</span>
               </span>
-              <span className={`flex-1 text-xs sm:flex-none ${v.dias < 0 ? 'font-medium text-[#9a4f2e]' : 'text-tinta/60'}`}>{textoDias(v)}</span>
+              <span className={`rounded-full px-2 py-0.5 text-xs ${estiloDias(v)}`}>{textoDias(v)}</span>
+              <span className="flex-1 sm:hidden" />
               <b className="w-24 text-right tabular-nums">{formatoCLP(v.monto)}</b>
             </li>
           ))}
@@ -76,16 +86,17 @@ function Tarjeta(p: { titulo: string; enlace: string; texto: string; ayuda: stri
 }
 
 /**
- * Inicio: agenda de trabajo. Solo vencimientos y servicios por facturar; lo
- * demás (recordatorios, obligaciones sin enviar, balances) sigue en sus módulos.
+ * Inicio: agenda de trabajo. Impuestos y cotizaciones por vencer, servicios por
+ * facturar y un calendario de tareas personales; lo demás sigue en sus módulos.
  */
 export function InicioPage() {
   const { datos, cargando } = useDatos()
+  const { ejecutar, aviso, setAviso } = useEjecutar()
   const [ahora] = useState(() => new Date())
   const actual = useMemo(() => periodoChile(ahora), [ahora])
   const lineas = useMemo(() => new Map(datos.empresas.map((e) => [e.id, lineasDeEmpresa(e.id, datos)])), [datos])
   const r = useMemo(() => resumenInicio(datos, lineas, actual), [datos, lineas, actual])
-  const agenda = useMemo(() => agendaDeVencimientos(r.vencimientos), [r.vencimientos])
+  const agenda = useMemo(() => agendaPorTipo(r.vencimientos), [r.vencimientos])
   const porFacturar = useMemo(() => totalPorFacturar(r.porFacturar), [r.porFacturar])
   const tipoServicio = useMemo(() => new Map(datos.servicios.map((s) => [s.id, s.tipo])), [datos.servicios])
 
@@ -113,15 +124,16 @@ export function InicioPage() {
           titulo="Agenda de vencimientos"
           enlace="/obligaciones"
           texto="Obligación mensual"
-          ayuda="Montos pendientes con fecha de vencimiento: atrasados y los próximos 30 días."
+          ayuda="Pendientes de pago de los clientes, por tipo: atrasados y los próximos 30 días."
         >
           <div className="space-y-3">
-            <GrupoAgenda clave="atrasados" lista={agenda.atrasados} />
-            <GrupoAgenda clave="hoy" lista={agenda.hoy} />
-            <GrupoAgenda clave="proximos" lista={agenda.proximos} />
+            {agenda.map((g) => (
+              <GrupoAgenda key={g.concepto} {...g} />
+            ))}
           </div>
         </Tarjeta>
 
+        <div className="grid min-w-0 gap-4">
         <Tarjeta titulo="Servicios pendientes de facturar" enlace="/facturacion" texto="Facturación" ayuda="Facturación mensual → Otros servicios, todavía sin factura.">
           <div className="rounded-xl bg-rosado px-4 py-3 text-azul-oscuro">
             <p className="text-xs">Total pendiente de facturar</p>
@@ -146,7 +158,18 @@ export function InicioPage() {
             {r.porFacturar.length === 0 && <li className="py-3 text-gris">✓ No hay servicios pendientes de facturar.</li>}
           </ul>
         </Tarjeta>
+
+        <section className={`${tarjeta} p-5`} aria-label="Mis tareas">
+          <h2 className="text-base font-semibold text-azul">Mis tareas</h2>
+          <p className="mt-0.5 text-xs text-gris">Agenda personal. No afecta obligaciones ni registros de clientes.</p>
+          <div className="mt-3">
+            <CalendarioTareas tareas={datos.recordatorios} hoy={hoyChile(ahora)} ejecutar={ejecutar} />
+          </div>
+        </section>
+        </div>
       </div>
+
+      <Aviso texto={aviso} onCerrar={() => setAviso('')} />
     </div>
   )
 }

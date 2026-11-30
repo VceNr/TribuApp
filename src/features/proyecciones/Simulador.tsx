@@ -3,17 +3,19 @@ import { Campo, Modal, boton, botonPeligro, botonPrimario, campo, tarjeta } from
 import { formatoCLP } from '../../lib/formato'
 import { MESES, etiquetaConcepto, type Periodo } from '../obligaciones/calculos'
 import { sumarMeses } from '../obligaciones/servicios'
-import { CONCEPTOS_SIMULABLES, type Escenario, type Monto } from './calculos'
+import { CONCEPTOS_SIMULABLES, HONORARIOS_CLIENTE_NUEVO, type Escenario, type Monto } from './calculos'
 import { COLOR_SIMULADO } from './GraficoAnual'
 
 const textoPeriodo = (p: Periodo) => `${MESES[p.mes - 1]} ${p.anio}`
 
 /** Descripción corta de un escenario para la lista. */
 function resumenEscenario(e: Escenario): string {
-  if (e.tipo === 'clientes')
-    return `${e.cantidad} cliente${e.cantidad === 1 ? '' : 's'} × ${formatoCLP(e.honorario)} mensual = ${formatoCLP(e.cantidad * e.honorario)} desde ${textoPeriodo(e.desde)}${e.hasta ? ` hasta ${textoPeriodo(e.hasta)}` : ''}`
+  if (e.tipo === 'clientes') {
+    const [m1, m2, m3] = e.honorarios
+    return `${e.cantidad} cliente${e.cantidad === 1 ? '' : 's'} desde ${textoPeriodo(e.desde)} · mes 1: ${formatoCLP(m1)}, mes 2: ${formatoCLP(m2)}, desde el mes 3: ${formatoCLP(m3)} por cliente`
+  }
   if (e.tipo === 'ajuste')
-    return `${e.porcentaje > 0 ? 'Aumento' : 'Rebaja'} de ${Math.abs(e.porcentaje)}% en honorarios desde ${textoPeriodo(e.desde)}${e.hasta ? ` hasta ${textoPeriodo(e.hasta)}` : ''}`
+    return `${e.sentido === 'aumento' ? 'Aumento' : 'Rebaja'} de ${formatoCLP(e.monto)} por cliente en honorarios desde ${textoPeriodo(e.desde)}`
   const fin = sumarMeses(e.primera, Math.max(1, e.cuotas) - 1)
   return `${etiquetaConcepto(e.concepto)}: ${e.cantidad} × ${formatoCLP(e.valor)} en ${e.cuotas} cuota${e.cuotas === 1 ? '' : 's'} (${textoPeriodo(e.primera)}${e.cuotas > 1 ? ` a ${textoPeriodo(fin)}` : ''})`
 }
@@ -24,7 +26,7 @@ const TIPOS = { clientes: 'Clientes nuevos', ajuste: 'Aumento o rebaja de honora
 // Formulario
 // ---------------------------------------------------------------------------
 
-function SelectorPeriodo({ valor, onCambio, anios, opcional }: { valor: Periodo | null; onCambio: (p: Periodo | null) => void; anios: number[]; opcional?: boolean }) {
+function SelectorPeriodo({ valor, onCambio, anios }: { valor: Periodo | null; onCambio: (p: Periodo | null) => void; anios: number[] }) {
   return (
     <div className="flex gap-2">
       <select
@@ -33,7 +35,6 @@ function SelectorPeriodo({ valor, onCambio, anios, opcional }: { valor: Periodo 
         value={valor?.mes ?? ''}
         onChange={(e) => onCambio(e.target.value ? { anio: valor?.anio ?? anios[1], mes: Number(e.target.value) } : null)}
       >
-        {opcional && <option value="">Sin término</option>}
         {MESES.map((m, i) => (
           <option key={m} value={i + 1}>
             {m}
@@ -74,10 +75,12 @@ function FormularioEscenario({
   const [tipo, setTipo] = useState<Escenario['tipo']>(inicial?.tipo ?? 'clientes')
   const [referencia, setReferencia] = useState(inicial?.referencia ?? '')
   const [cantidad, setCantidad] = useState(String(inicial && inicial.tipo !== 'ajuste' ? inicial.cantidad : 1))
-  const [honorario, setHonorario] = useState(String(inicial?.tipo === 'clientes' ? inicial.honorario : ''))
-  const [porcentaje, setPorcentaje] = useState(String(inicial?.tipo === 'ajuste' ? inicial.porcentaje : 10))
+  const [honorarios, setHonorarios] = useState<string[]>(
+    (inicial?.tipo === 'clientes' ? inicial.honorarios : HONORARIOS_CLIENTE_NUEVO).map((h) => h.toLocaleString('es-CL')),
+  )
+  const [sentido, setSentido] = useState<'aumento' | 'rebaja'>(inicial?.tipo === 'ajuste' ? inicial.sentido : 'aumento')
+  const [monto, setMonto] = useState(inicial?.tipo === 'ajuste' && inicial.monto ? inicial.monto.toLocaleString('es-CL') : '')
   const [desde, setDesde] = useState<Periodo | null>(inicial && inicial.tipo !== 'servicio' ? inicial.desde : inicial?.tipo === 'servicio' ? inicial.primera : siguiente)
-  const [hasta, setHasta] = useState<Periodo | null>(inicial && inicial.tipo !== 'servicio' ? inicial.hasta : null)
   const [concepto, setConcepto] = useState(inicial?.tipo === 'servicio' ? inicial.concepto : 'FORMALIZACION')
   const [valor, setValor] = useState(String(inicial?.tipo === 'servicio' ? inicial.valor : ''))
   const [cuotas, setCuotas] = useState(String(inicial?.tipo === 'servicio' ? inicial.cuotas : 1))
@@ -88,16 +91,16 @@ function FormularioEscenario({
     const id = inicial?.id ?? `sim-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`
     const ref = referencia.trim()
     if (!desde) return setError('Indica el mes de inicio.')
-    if (hasta && hasta.anio * 12 + hasta.mes < desde.anio * 12 + desde.mes) return setError('El mes de término debe ser posterior al de inicio.')
     const n = Math.round(numero(cantidad))
     if (tipo === 'clientes') {
-      const h = numero(honorario)
-      if (n <= 0 || h <= 0) return setError('Indica la cantidad de clientes y su honorario mensual.')
-      onGuardar({ id, tipo, referencia: ref, cantidad: n, honorario: h, desde, hasta })
+      const [m1, m2, m3] = honorarios.map(numero)
+      if (n <= 0) return setError('Indica la cantidad de clientes nuevos.')
+      if (m1 < 0 || m2 < 0 || m3 <= 0) return setError('Indica los honorarios de cada tramo (el del mes 3 en adelante debe ser mayor que $0).')
+      onGuardar({ id, tipo, referencia: ref, cantidad: n, desde, honorarios: [m1, m2, m3] })
     } else if (tipo === 'ajuste') {
-      const p = Number(porcentaje.replace(',', '.'))
-      if (!p || p < -100) return setError('Indica un porcentaje distinto de 0 (negativo para una rebaja, mínimo −100).')
-      onGuardar({ id, tipo, referencia: ref, porcentaje: p, desde, hasta })
+      const m = numero(monto)
+      if (m <= 0) return setError('Indica el monto del ajuste en pesos.')
+      onGuardar({ id, tipo, referencia: ref, sentido, monto: m, desde })
     } else {
       const v = numero(valor)
       const c = Math.round(numero(cuotas))
@@ -107,7 +110,7 @@ function FormularioEscenario({
   }
 
   return (
-    <Modal titulo={inicial ? 'Editar simulación' : 'Agregar simulación'} subtitulo="Solo para experimentar: no se guarda ni afecta otros módulos." onCerrar={onCerrar}>
+    <Modal titulo={inicial ? 'Editar simulación' : 'Agregar simulación'} subtitulo="Solo para proyectar: se guarda aparte y no afecta otros módulos." onCerrar={onCerrar}>
       <form onSubmit={guardar} className="grid gap-3">
         {!inicial && (
           <div className="grid grid-cols-3 gap-1 rounded-xl bg-gris-claro p-1 text-sm" role="radiogroup" aria-label="Tipo de simulación">
@@ -147,17 +150,38 @@ function FormularioEscenario({
             <Campo titulo="Cantidad de clientes nuevos">
               <input className={campo} inputMode="numeric" value={cantidad} onChange={(e) => setCantidad(e.target.value)} />
             </Campo>
-            <Campo titulo="Honorario mensual por cliente">
-              <input className={campo} inputMode="numeric" value={honorario} onChange={(e) => setHonorario(e.target.value)} placeholder="30.000" />
-            </Campo>
+          </div>
+        )}
+        {tipo === 'clientes' && (
+          <div className="grid grid-cols-3 gap-3">
+            {['Honorario mes 1', 'Honorario mes 2', 'Mes 3 en adelante'].map((t, i) => (
+              <Campo key={t} titulo={t}>
+                <input
+                  className={campo}
+                  inputMode="numeric"
+                  value={honorarios[i]}
+                  onChange={(e) => setHonorarios(honorarios.map((h, j) => (j === i ? e.target.value : h)))}
+                />
+              </Campo>
+            ))}
           </div>
         )}
 
         {tipo === 'ajuste' && (
-          <Campo titulo="Porcentaje (negativo para una rebaja)">
-            <input className={campo} inputMode="decimal" value={porcentaje} onChange={(e) => setPorcentaje(e.target.value)} />
-            <span className="mt-1 block text-xs text-gris">Se aplica sobre los honorarios oficiales de cada mes (registrados y proyectados).</span>
-          </Campo>
+          <div className="grid grid-cols-2 gap-3">
+            <Campo titulo="Tipo de ajuste">
+              <select className={campo} value={sentido} onChange={(e) => setSentido(e.target.value as 'aumento' | 'rebaja')}>
+                <option value="aumento">Aumento</option>
+                <option value="rebaja">Rebaja</option>
+              </select>
+            </Campo>
+            <Campo titulo="Monto del ajuste ($)">
+              <input className={campo} inputMode="numeric" value={monto} onChange={(e) => setMonto(e.target.value)} placeholder="5.000" />
+            </Campo>
+            <span className="col-span-2 -mt-1 block text-xs text-gris">
+              Se suma o se resta al honorario de cada cliente con honorarios en el mes (registrados o proyectados). Una rebaja nunca deja un honorario bajo $0.
+            </span>
+          </div>
         )}
 
         {tipo === 'servicio' && (
@@ -174,16 +198,9 @@ function FormularioEscenario({
           </div>
         )}
 
-        <div className={`grid gap-3 ${tipo === 'servicio' ? '' : 'sm:grid-cols-2'}`}>
-          <Campo titulo={tipo === 'servicio' ? 'Mes y año de la primera cuota' : 'Desde'}>
-            <SelectorPeriodo valor={desde} onCambio={setDesde} anios={anios} />
-          </Campo>
-          {tipo !== 'servicio' && (
-            <Campo titulo="Hasta (opcional)">
-              <SelectorPeriodo valor={hasta} onCambio={setHasta} anios={anios} opcional />
-            </Campo>
-          )}
-        </div>
+        <Campo titulo={tipo === 'servicio' ? 'Mes y año de la primera cuota' : tipo === 'clientes' ? 'Mes y año de inicio' : 'Mes y año desde el que se aplica'}>
+          <SelectorPeriodo valor={desde} onCambio={setDesde} anios={anios} />
+        </Campo>
 
         {error && <p className="text-sm text-red-700">{error}</p>}
         <div className="flex justify-end gap-2">
@@ -230,13 +247,19 @@ export function PanelSimulacion({
             </span>
             Simulador de ingresos
           </p>
-          <p className="mt-0.5 text-xs text-gris">Nada de esto se guarda ni modifica clientes, obligaciones, servicios, facturación o pagos.</p>
+          <p className="mt-0.5 text-xs text-gris">Se guarda aparte y nunca modifica clientes, obligaciones, servicios, facturación o pagos.</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button type="button" className={botonPrimario} style={{ background: COLOR_SIMULADO }} onClick={() => setEditando('nuevo')}>
             + Agregar simulación
           </button>
-          <button type="button" className={boton} onClick={() => setEscenarios([])} disabled={!escenarios.length}>
+          <button type="button" className={boton} onClick={() => {
+              const n = escenarios.length
+              if (confirm(`¿Eliminar ${n === 1 ? 'la simulación guardada' : `las ${n} simulaciones guardadas`}?\n\nEsta acción no se puede deshacer. Los datos oficiales no se modifican.`))
+                setEscenarios([])
+            }}
+            disabled={!escenarios.length}
+          >
             Limpiar simulación
           </button>
           <button type="button" className={boton} onClick={onSalir}>

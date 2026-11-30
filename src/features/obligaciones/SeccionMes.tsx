@@ -7,7 +7,9 @@ import { guardarMes, type ConceptoBorrador } from './acciones'
 import {
   CONCEPTOS,
   MESES,
+  antesDelInicio,
   conceptoDeServicio,
+  inicioServicios,
   cuotaDeConvenio,
   etiquetaConcepto,
   vencimientoSugerido,
@@ -37,20 +39,24 @@ export function SeccionMes({ empresa, periodo, datos, deuda, ejecutar, avisar }:
     .map((c) => ({ convenio: c, numero: cuotaDeConvenio(c, periodo) }))
     .filter((c) => c.numero !== null)
 
-  // Igual que el original: honorarios parte con la tarifa de la empresa si el mes no tiene monto.
+  // Honorarios parte con la tarifa de la empresa si el mes no tiene monto guardado, solo
+  // desde el inicio de servicios. Un monto guardado, incluso $0, se respeta.
   // El convenio parte con su cuota fija; nunca suma cuotas impagas de meses anteriores.
+  const previoAlInicio = antesDelInicio(empresa, periodo)
   const inicial = useMemo<ConceptoBorrador[]>(() => {
     const guardados = new Map(datos.cargos.filter((c) => c.obligacion_id === ob?.id).map((c) => [c.concepto, c]))
     const sugerido: Record<string, number> = {
-      HONORARIOS: empresa.honorario_mensual,
+      HONORARIOS: previoAlInicio ? 0 : empresa.honorario_mensual,
       CONVENIO: cuotas.reduce((s, c) => s + c.convenio.cuota, 0),
     }
     return CONCEPTOS.map((concepto) => {
       const g = guardados.get(concepto)
+      const monto = g ? g.monto : sugerido[concepto] || 0
       return {
         concepto,
-        monto: g?.monto || sugerido[concepto] || 0,
-        vencimiento: g ? g.vencimiento : vencimientoSugerido(concepto, periodo),
+        monto,
+        // Fecha guardada (manual o de cuota) se respeta; sin fecha y con monto, se propone la predeterminada.
+        vencimiento: g?.vencimiento || (monto > 0 ? vencimientoSugerido(concepto, periodo) : null),
         detalle: g?.detalle ?? '',
       }
     })
@@ -95,9 +101,18 @@ export function SeccionMes({ empresa, periodo, datos, deuda, ejecutar, avisar }:
                 className={`${campo} max-w-36 text-right`}
                 value={c.monto || ''}
                 placeholder="0"
-                onChange={(e) => cambiar(i, { monto: Number(e.target.value) })}
+                onChange={(e) => {
+                  const monto = Number(e.target.value)
+                  // Al ingresar un monto, se carga la fecha predeterminada si aún no hay una.
+                  cambiar(i, { monto, vencimiento: monto > 0 ? c.vencimiento || vencimientoSugerido(c.concepto, periodo) : c.vencimiento })
+                }}
               />
             </div>
+            {c.concepto === 'HONORARIOS' && previoAlInicio && (
+              <p className="mt-1 text-xs text-gris">
+                Antes del inicio de servicios ({MESES[inicioServicios(empresa)!.mes - 1]} {inicioServicios(empresa)!.anio}): sin honorario automático.
+              </p>
+            )}
             {c.concepto === 'CONVENIO' &&
               cuotas.map(({ convenio, numero }) => (
                 <p key={convenio.id} className="mt-1 text-xs text-gris">

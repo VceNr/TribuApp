@@ -17,7 +17,7 @@ export async function guardarRecordatorio(b: { id?: string; texto: string; fecha
   await repo.guardar('recordatorios', [recordatorio])
 }
 
-export async function marcarRecordatorio(datos: Datos, id: string, hecho: boolean) {
+export async function marcarRecordatorio(datos: Pick<Datos, 'recordatorios'>, id: string, hecho: boolean) {
   const r = datos.recordatorios.find((x) => x.id === id)
   if (r) await repo.guardar('recordatorios', [{ ...r, hecho }])
 }

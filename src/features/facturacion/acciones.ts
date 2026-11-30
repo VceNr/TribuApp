@@ -1,7 +1,7 @@
 import { repo } from '../../datos/repositorio'
 import type { Datos, FacturacionItem } from '../../types/datos'
 import type { Periodo } from '../obligaciones/calculos'
-import { estaFacturado, nuevoItem } from './calculos'
+import { estaFacturado, nuevoItem, periodoDeEmision } from './calculos'
 
 const id = () => crypto.randomUUID()
 const entero = (n: unknown) => Math.max(0, Math.round(Number(n) || 0))
@@ -13,6 +13,10 @@ const entero = (n: unknown) => Math.max(0, Math.round(Number(n) || 0))
 export async function guardarItem(borrador: FacturacionItem) {
   let destino = borrador.id
   let creado_en = borrador.creado_en
+  // Un servicio con fecha real de emisión pasa al período de esa fecha (sin duplicarse:
+  // es el mismo registro, solo cambia su mes). No toca cobros, pagos ni cuotas.
+  const emision = periodoDeEmision(borrador)
+  if (emision) borrador = { ...borrador, ...emision }
   if (borrador.tipo === 'mensual') {
     const existente = (await repo.listar('facturacion_items')).find(
       (f) =>

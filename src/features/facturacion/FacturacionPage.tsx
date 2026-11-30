@@ -1,11 +1,11 @@
 import { useMemo, useState, type ReactNode } from 'react'
-import { Metrica, boton, botonPrimario, campo, campoCorto, tarjeta } from '../../components/ui'
+import { Metrica, boton, botonPrimario, campo, campoCorto, tarjeta, Aviso } from '../../components/ui'
 import { useDatos, useEjecutar } from '../../datos/useDatos'
 import { formatoCLP, formatoRut } from '../../lib/formato'
 import type { FacturacionItem } from '../../types/datos'
 import { MESES, periodoChile } from '../obligaciones/calculos'
 import { agregarOtroServicio, eliminarOtroServicio, guardarItem, guardarTotalSii } from './acciones'
-import { buscarFacturas, estaFacturado, filasDelPeriodo, totalValido } from './calculos'
+import { buscarFacturas, estaFacturado, filasDelPeriodo, periodoDeEmision, totalValido } from './calculos'
 import { FilaFactura } from './FilaFactura'
 
 const th = 'px-2 py-2 text-left text-xs font-medium text-gris'
@@ -67,7 +67,13 @@ export function FacturacionPage() {
       key={`${clavePeriodo}-${f.tipo === 'mensual' ? f.empresa_id : f.id}`}
       item={f}
       empresas={datos.empresas.filter((e) => e.activa)}
-      onGuardar={(b) => ejecutar(() => guardarItem(b), 'Guardado automático')}
+      onGuardar={(b) => {
+        const destino = periodoDeEmision(b)
+        ejecutar(
+          () => guardarItem(b),
+          destino ? `Factura emitida en ${MESES[destino.mes - 1]} ${destino.anio}: el registro se trasladó a ese período` : 'Guardado automático',
+        )
+      }}
       onEliminar={(x) => ejecutar(() => eliminarOtroServicio(x), 'Servicio eliminado')}
     />
   )
@@ -237,15 +243,7 @@ export function FacturacionPage() {
         </article>
       </section>
 
-      {aviso && (
-        <button
-          type="button"
-          onClick={() => setAviso('')}
-          className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-tinta px-4 py-2 text-sm text-white shadow-lg md:bottom-6"
-        >
-          {aviso}
-        </button>
-      )}
+      <Aviso texto={aviso} onCerrar={() => setAviso('')} />
     </div>
   )
 }

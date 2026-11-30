@@ -1,4 +1,4 @@
-import type { Cargo, Convenio, Datos, EstadoObligacion, Obligacion } from '../../types/datos'
+import type { Cargo, Convenio, Datos, Empresa, EstadoObligacion, Obligacion } from '../../types/datos'
 
 /** Obligación nueva de un mes: cobro «No enviado» y F29 «Pendiente». */
 export function nuevaObligacion(id: string, empresaId: string, p: { anio: number; mes: number }): Obligacion {
@@ -117,6 +117,39 @@ export interface Periodo {
 }
 export const indicePeriodo = (p: Periodo) => p.anio * 12 + p.mes
 
+/**
+ * Mes y año en que la empresa comenzó a contratar los servicios (`fecha_ingreso`).
+ * Los honorarios automáticos se generan solo desde ese período. Sin fecha: sin restricción.
+ */
+export function inicioServicios(e: Pick<Empresa, 'fecha_ingreso'>): Periodo | null {
+  const f = e.fecha_ingreso
+  if (!f || !/^\d{4}-\d{2}/.test(f)) return null
+  return { anio: Number(f.slice(0, 4)), mes: Number(f.slice(5, 7)) }
+}
+
+/** El período es anterior al inicio de servicios de la empresa. */
+export function antesDelInicio(e: Pick<Empresa, 'fecha_ingreso'>, p: Periodo): boolean {
+  const i = inicioServicios(e)
+  return !!i && indicePeriodo(p) < indicePeriodo(i)
+}
+
+/** Cargos de honorarios registrados en meses anteriores al inicio de servicios. */
+export function honorariosAntesDelInicio(
+  d: Pick<Datos, 'obligaciones' | 'cargos'>,
+  empresaId: string,
+  inicio: Periodo,
+): (Cargo & Periodo)[] {
+  const obs = new Map(
+    d.obligaciones
+      .filter((o) => o.empresa_id === empresaId && indicePeriodo(o) < indicePeriodo(inicio))
+      .map((o) => [o.id, o]),
+  )
+  return d.cargos
+    .filter((c) => c.concepto === 'HONORARIOS' && obs.has(c.obligacion_id))
+    .map((c) => ({ ...c, anio: obs.get(c.obligacion_id)!.anio, mes: obs.get(c.obligacion_id)!.mes }))
+    .sort((a, b) => indicePeriodo(a) - indicePeriodo(b))
+}
+
 /** Período y fecha actuales en hora de Chile, sin depender del reloj UTC. */
 export function periodoChile(ahora = new Date()): Periodo {
   const [anio, mes] = hoyChile(ahora).split('-').map(Number)
@@ -133,6 +166,8 @@ export interface Linea {
   mes: number
   pagado: number
   saldo: number
+  /** Qué pagos cubrieron este cargo, en el orden en que se aplicaron. */
+  aportes?: { pagoId: string; monto: number }[]
 }
 
 /**
@@ -148,7 +183,7 @@ export function lineasDeEmpresa(
     .filter((c) => obs.has(c.obligacion_id))
     .map((cargo) => {
       const o = obs.get(cargo.obligacion_id)!
-      return { cargo, anio: o.anio, mes: o.mes, pagado: 0, saldo: Math.max(0, cargo.monto) }
+      return { cargo, anio: o.anio, mes: o.mes, pagado: 0, saldo: Math.max(0, cargo.monto), aportes: [] }
     })
     .sort(
       (a, b) =>
@@ -174,6 +209,7 @@ export function lineasDeEmpresa(
       const aplicado = Math.min(l.saldo, resto)
       l.pagado += aplicado
       l.saldo -= aplicado
+      l.aportes?.push({ pagoId: pago.id, monto: aplicado })
       resto -= aplicado
     }
   }
@@ -221,10 +257,35 @@ export function cuotaDeConvenio(c: Convenio, p: Periodo): number | null {
   return n >= 1 && n <= c.cuotas_total ? n : null
 }
 
-/** Vencimiento sugerido: impuestos el 20, cotizaciones el 12 (igual que el sistema original). */
+/** Servicios propios de Somos Tributek: vencen el día 30 (o el último día del mes). */
+const CONCEPTOS_DIA_30 = new Set([
+  'HONORARIOS',
+  'FORMALIZACION',
+  'MODIFICACION',
+  'TERMINO DE GIRO',
+  'DECLARACION DE RENTA',
+  'REGULARIZACION',
+  'COBRANZA',
+  'OTRO',
+])
+
+/** Día de vencimiento predeterminado de un concepto, o 0 si no tiene uno. */
+export function diaDeVencimiento(concepto: string): number {
+  if (concepto === 'IMPUESTOS') return 20
+  if (concepto === 'COTIZACIONES') return 12
+  return CONCEPTOS_DIA_30.has(concepto) ? 30 : 0
+}
+
+/**
+ * Vencimiento predeterminado de un concepto en un período: impuestos el 20,
+ * cotizaciones el 12 y servicios propios el 30 (el último día si el mes es más
+ * corto). Es solo una referencia: la fecha se puede cambiar a mano.
+ */
 export function vencimientoSugerido(concepto: string, p: Periodo): string | null {
-  const dia = concepto === 'IMPUESTOS' ? 20 : concepto === 'COTIZACIONES' ? 12 : 0
-  return dia ? `${p.anio}-${String(p.mes).padStart(2, '0')}-${dia}` : null
+  const dia = diaDeVencimiento(concepto)
+  if (!dia) return null
+  const ultimo = new Date(Date.UTC(p.anio, p.mes, 0)).getUTCDate()
+  return `${p.anio}-${String(p.mes).padStart(2, '0')}-${String(Math.min(dia, ultimo)).padStart(2, '0')}`
 }
 
 const sinTildes = (s: string) =>
